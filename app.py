@@ -1,0 +1,69 @@
+"""Serviço do Render (mesmo molde do botposts): Flask com /health para o UptimeRobot + publicador + bot de panorama.
+Começa sempre respeitando o 'pausado' do Supabase (vem 'sim' de fábrica): nada é publicado até o /retomar."""
+import asyncio
+import os
+import threading
+import time
+
+from flask import Flask
+
+import cfg
+import supa
+from painel import Painel
+from publicador import Publicador
+
+web = Flask(__name__)
+estado = {"inicio": time.time(), "vivo": None, "erro": None}
+
+
+@web.get("/")
+def raiz():
+    return "organizador CINEMATT DESENHOS"
+
+
+@web.get("/health")
+def health():
+    vivo = estado["vivo"]
+    ok = (vivo is not None and time.time() - vivo < 300) or time.time() - estado["inicio"] < 240
+    return ({"ok": ok, "erro": estado["erro"]}, 200 if ok else 503)
+
+
+def servidor_web():
+    web.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))
+
+
+async def batimento():
+    while True:
+        estado["vivo"] = time.time()
+        await asyncio.sleep(30)
+
+
+async def principal():
+    # Numa atualização o Render liga a versão nova antes de desligar a antiga. Espera a antiga sair antes de
+    # conectar no Telegram: as mesmas sessões em dois lugares ao mesmo tempo podem derrubar o login.
+    await asyncio.sleep(int(os.environ.get("ESPERA_INICIO", "45")))
+    painel = Painel()
+    await painel.iniciar()                            # sem bot: os avisos ficam só no Supabase (d_evento)
+    criadora = cfg.cliente("criadora")
+    await criadora.start()
+    leitura = None
+    if cfg.MODO_VIDEO == "passagem":
+        leitura = cfg.cliente("leitura")
+        await leitura.start()
+    pub = Publicador(criadora, leitura, painel.avisar)
+    asyncio.create_task(batimento())
+    await painel.avisar("🔌 Organizador ligado. " + ("⏸ Está PAUSADO: /retomar para publicar."
+                                                      if supa.config_get("pausado", "sim") == "sim" else "▶️ Rodando."))
+    while True:
+        try:
+            await pub.rodar()
+        except Exception as e:                      # erro inesperado: avisa, pausa e espera o /retomar
+            estado["erro"] = f"{e.__class__.__name__}: {e}"
+            supa.config_set("pausado", "sim")
+            await painel.avisar(f"🛑 Erro inesperado no publicador: {estado['erro']}. Pausei; /retomar quando quiser.")
+            await asyncio.sleep(60)
+
+
+if __name__ == "__main__":
+    threading.Thread(target=servidor_web, daemon=True).start()
+    asyncio.run(principal())
