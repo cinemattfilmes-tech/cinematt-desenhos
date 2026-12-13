@@ -155,6 +155,7 @@ class Publicador:
         if antes_ref:                                   # canal refeito em ordem: compara com o áudio de antes
             audios_antes = set(antes_ref.split(","))
         nomes = {}
+        mandou = 0
         for e in ordem:
             chave = (e["temporada"], e["audio"], e["episodio"])
             if chave in feitos:
@@ -168,12 +169,13 @@ class Publicador:
                                   "episodio": e["episodio"], "canal_id": canal["canal_id"], "msg_destino": msg_id,
                                   "doc_id": e["doc_id"], "legenda": leg}, "tmdb_tipo,tmdb_id,temporada,audio,episodio")
             self.envios_seguidos += 1
+            mandou += 1
             if self.envios_seguidos % 50 == 0:
                 await asyncio.sleep(random.uniform(120, 300))      # pausa de 2–5 min a cada 50 envios (PDF)
         if not d.get("lancando") and self.concluido(d, tipo, eps):  # finalização só com o anime inteiro
             await self.mandar_final(ent, canal)
         post_id = canal.get("post_vitrine_id")
-        if ja_existia and audios_antes and audios_antes != set(trilhas):
+        if ja_existia and ((audios_antes and audios_antes != set(trilhas)) or (tipo == "colecao" and mandou)):
             await self.atualizar_posts(d, trilhas, ent, canal)     # chegou dublado/legendado novo: corrige o 🎶
         if not post_id and cfg.CANAL_VITRINE_ID:
             post_id = await self.postar_vitrine(ent)
@@ -379,7 +381,7 @@ class Publicador:
 
     @staticmethod
     def concluido(d, tipo, eps):
-        """Filme: sempre. Série: algum áudio tem TODAS as temporadas do TMDB completas (sem buraco)."""
+        """Filme e coleção: sempre. Série: algum áudio tem TODAS as temporadas do TMDB completas (sem buraco)."""
         if tipo != "tv":
             return True
         tem = {(e["temporada"], e["audio"], e["episodio"]) for e in eps}

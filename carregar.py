@@ -86,8 +86,37 @@ def planos():
             if not completo(d, temps, eps):
                 continue          # série só com algum áudio completo (matt: "30 de 500 não é completo")
         saida.append({"tipo": tipo, "tid": tid, "nome": a["nome"], "votos": a["votos"] or 0,
+                      "colecao": d.get("belongs_to_collection") if tipo == "movie" else None,
+                      "data": d.get("release_date") or "",
                       "original": d.get("original_name") or d.get("original_title"),
                       "ano": (d.get("first_air_date") or d.get("release_date") or "")[:4], "eps": eps})
+    return agrupar_colecoes(saida)
+
+
+def agrupar_colecoes(ps):
+    """Filmes da mesma coleção do TMDB ficam no MESMO canal (matt, 12/12: economiza canais).
+    Vira um título tipo 'colecao' (id da coleção); cada filme entra com temporada = data de lançamento (AAAAMMDD,
+    para a ordem) e episodio = id do filme no TMDB. Foto e sinopse saem do primeiro lançado (legendas.py)."""
+    grupos, saida = {}, []
+    for p in ps:
+        if p["tipo"] == "movie" and p.get("colecao"):
+            grupos.setdefault(p["colecao"]["id"], []).append(p)
+        else:
+            saida.append(p)
+    for cid, filmes in grupos.items():
+        filmes.sort(key=lambda f: (f["data"] or "9999-12-31", f["tid"]))
+        eps = []
+        for f in filmes:
+            ordem = int((f["data"] or "9999-12-31").replace("-", "")[:8])
+            for e in f["eps"]:
+                e = dict(e)
+                e["temporada"], e["episodio"] = ordem, f["tid"]
+                eps.append(e)
+        col = filmes[0]["colecao"]
+        saida.append({"tipo": "colecao", "tid": cid, "nome": col.get("name") or filmes[0]["nome"],
+                      "votos": max(f["votos"] for f in filmes), "original": col.get("name"),
+                      "ano": filmes[0]["ano"], "eps": eps, "filmes": [f["nome"] for f in filmes]})
+    saida.sort(key=lambda p: -p["votos"])
     return saida
 
 
