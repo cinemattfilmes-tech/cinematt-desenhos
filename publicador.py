@@ -156,6 +156,7 @@ class Publicador:
             audios_antes = set(antes_ref.split(","))
         nomes = {}
         mandou = 0
+        conferir = []                                   # áudio deduzido "dublado" (nada escrito na fonte)
         for e in ordem:
             chave = (e["temporada"], e["audio"], e["episodio"])
             if chave in feitos:
@@ -167,13 +168,19 @@ class Publicador:
             msg_id = await self.enviar_episodio(e, ent, leg)
             supa.upsert("envio", {"tmdb_tipo": tipo, "tmdb_id": tid, "temporada": e["temporada"], "audio": e["audio"],
                                   "episodio": e["episodio"], "canal_id": canal["canal_id"], "msg_destino": msg_id,
-                                  "doc_id": e["doc_id"], "legenda": leg}, "tmdb_tipo,tmdb_id,temporada,audio,episodio")
+                                  "doc_id": e["doc_id"], "legenda": leg,
+                                  "audio_conferir": bool(e.get("audio_conferir"))},
+                        "tmdb_tipo,tmdb_id,temporada,audio,episodio")
+            if e.get("audio_conferir"):
+                conferir.append((e, msg_id))
             self.envios_seguidos += 1
             mandou += 1
             if self.envios_seguidos % 50 == 0:
                 await asyncio.sleep(random.uniform(120, 300))      # pausa de 2–5 min a cada 50 envios (PDF)
         if not d.get("lancando") and self.concluido(d, tipo, eps):  # finalização só com o anime inteiro
             await self.mandar_final(ent, canal)
+        if conferir:
+            await self.avisar_conferir(canal, tipo, conferir)
         post_id = canal.get("post_vitrine_id")
         if ja_existia and ((audios_antes and audios_antes != set(trilhas)) or (tipo == "colecao" and mandou)):
             await self.atualizar_posts(d, trilhas, ent, canal)     # chegou dublado/legendado novo: corrige o 🎶
@@ -408,6 +415,18 @@ class Publicador:
                 pass
         r = await self.chamar("post", lambda: self.cri.send_message(ent, m[0], formatting_entities=m[1], link_preview=False, silent=True))
         supa.config_set(chave, r.id)
+
+    async def avisar_conferir(self, canal, tipo, lista):
+        """matt (13/12): 'pode usar dublado e o bot manda uma mensagem pra eu verificar; se for legendado eu edito'."""
+        cid = str(canal["canal_id"])
+        links = []
+        for e, msg_id in lista[:15]:
+            rot = (f"T{e['temporada']}E{e['episodio']}" if tipo == "tv" else "filme")
+            links.append(f"• {rot}: https://t.me/c/{cid}/{msg_id}")
+        mais = f"\n… e mais {len(lista) - 15}" if len(lista) > 15 else ""
+        await self.aviso(f"🔎 {canal['titulo']}: {len(lista)} vídeo(s) foram como DUBLADO sem a fonte dizer o áudio "
+                         f"(sem legenda na imagem). Confira; se algum for legendado, é só editar a legenda.\n"
+                         + "\n".join(links) + mais)
 
     async def reeditar_posts(self):
         """Pedido do matt (13/12, conta virou Premium): reescreve o 1º post de cada canal e o post no CINEMATT

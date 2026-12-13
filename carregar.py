@@ -288,10 +288,27 @@ def completo(d, temps, eps):
                for a in ("dublado", "legendado"))
 
 
+CONFERIR = set()     # (chat_id, msg_id) com áudio deduzido "dublado" sem nada escrito na fonte (o bot avisa o matt)
+
+
+def marcar_conferir(c):
+    """matt (13/12): áudio não escrito vira dublado; ao publicar, o bot avisa para ele conferir (e editar se for leg)."""
+    CONFERIR.clear()
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='audio_detectado'").fetchone():
+        return
+    CONFERIR.update((r[0], r[1]) for r in c.execute("""
+        SELECT m.chat_id, m.msg_id FROM video_mapa m
+        JOIN identificacao i ON i.bloco_id=m.bloco_id
+        JOIN audio_detectado d ON d.tmdb_tipo=m.tmdb_tipo AND d.tmdb_id=m.tmdb_id AND d.fonte=m.fonte
+        WHERE m.audio='dublado' AND (i.audio IS NULL OR i.audio NOT IN ('dublado','legendado'))
+          AND d.detalhe LIKE '%padrão do matt%'"""))
+
+
 def planos():
     global _CON
     c = _CON = sqlite3.connect(RAIZ / "fase0_desenhos.db", timeout=60)
     c.row_factory = sqlite3.Row
+    marcar_conferir(c)
     saida = []
     # "Revisão" só por trilha que não começa no ep 1 também entra: essa trilha é cortada (nada depois de buraco)
     for a in c.execute("SELECT * FROM anime_status WHERE status IN ('OK','OK parcial') OR (status='Revisão' "
@@ -420,7 +437,8 @@ def main(gravar):
     supa.upsert("episodio_plano", [{"tmdb_tipo": p["tipo"], "tmdb_id": p["tid"], "temporada": e["temporada"],
                                     "audio": e["audio"], "episodio": e["episodio"], "fonte": e["fonte"],
                                     "chat_id": e["chat_id"], "msg_id": e["msg_id"], "doc_id": e["doc_id"],
-                                    "legenda_original": (e["legenda"] or "")[:1000]}
+                                    "legenda_original": (e["legenda"] or "")[:1000],
+                                    "audio_conferir": (e["chat_id"], e["msg_id"]) in CONFERIR}
                                    for p in ps for e in p["eps"]], "tmdb_tipo,tmdb_id,temporada,audio,episodio")
     ja = {(f["tmdb_tipo"], f["tmdb_id"]) for f in supa.select("fila", colunas="tmdb_tipo,tmdb_id", limite=100000)}
     novos = [{"tmdb_tipo": p["tipo"], "tmdb_id": p["tid"], "prioridade": p["votos"]} for p in ps if (p["tipo"], p["tid"]) not in ja]
