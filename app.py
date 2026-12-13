@@ -55,6 +55,11 @@ async def principal():
     # Numa atualização o Render liga a versão nova antes de desligar a antiga. Espera a antiga sair antes de
     # conectar no Telegram: as mesmas sessões em dois lugares ao mesmo tempo podem derrubar o login.
     await asyncio.sleep(int(os.environ.get("ESPERA_INICIO", "45")))
+    # trava "um robô só": esta instância vira a ativa; a antiga vê isso no laço e para de publicar (Zootopia saiu
+    # com o post 2 vezes quando as duas versões rodaram juntas numa atualização, 13/12)
+    import uuid
+    cfg.INSTANCIA = f"{os.environ.get('RENDER_INSTANCE_ID', 'pc')}-{uuid.uuid4().hex[:6]}"
+    supa.config_set("instancia_ativa", cfg.INSTANCIA)
     painel = Painel()
     await painel.iniciar()                            # sem bot: os avisos ficam só no Supabase (d_evento)
     criadora = cfg.cliente("criadora")

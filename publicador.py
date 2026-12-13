@@ -161,6 +161,8 @@ class Publicador:
             chave = (e["temporada"], e["audio"], e["episodio"])
             if chave in feitos:
                 continue
+            if not cfg.sou_ativo():
+                raise Parar("outra instância do robô assumiu (atualização do Render)")
             if tipo == "tv" and e["temporada"] not in nomes:
                 nomes[e["temporada"]] = L.nomes_episodios(tid, e["temporada"])
             leg = L.legenda_episodio(d, e["temporada"], e["episodio"], e["audio"],
@@ -428,6 +430,45 @@ class Publicador:
                          f"(sem legenda na imagem). Confira; se algum for legendado, é só editar a legenda.\n"
                          + "\n".join(links) + mais)
 
+    async def limpar_duplicados(self):
+        """Posts repetidos (dois robôs ao mesmo tempo numa atualização): no canal, apaga cópias do 1º post antes do
+        1º vídeo; no CINEMATT Desenhos, apaga cópias com o MESMO texto do post registrado (post_vitrine_id fica)."""
+        apagados = 0
+        canais = [c for c in supa.select("canal", "canal_id=not.is.null") if c.get("dono", "desenhos") == "desenhos"]
+        for c in canais:
+            ent = InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"]))
+            vistos, rep = set(), []
+            async for m in self.cri.iter_messages(ent, reverse=True, limit=12):
+                if getattr(m, "action", None):
+                    continue
+                if m.media and getattr(m, "video", None):
+                    break                                       # chegou no 1º vídeo
+                k = (m.message or "").strip()
+                if k in vistos:
+                    rep.append(m.id)
+                vistos.add(k)
+            if rep:
+                await self.chamar("post", lambda r=rep: self.cri.delete_messages(ent, r))
+                apagados += len(rep)
+                supa.evento("ok", f"🧹 {c['titulo']}: apaguei {len(rep)} post(s) repetido(s) no canal")
+        if cfg.CANAL_VITRINE_ID:
+            destino = await self.cri.get_entity(PeerChannel(cfg.CANAL_VITRINE_ID))
+            certos = {int(c["post_vitrine_id"]) for c in canais if c.get("post_vitrine_id")}
+            textos = {}
+            async for m in self.cri.iter_messages(destino, limit=300):
+                if m.id in certos:
+                    textos[(m.message or "").strip()] = m.id
+            rep = []
+            async for m in self.cri.iter_messages(destino, limit=300):
+                k = (m.message or "").strip()
+                if k and m.id not in certos and k in textos:
+                    rep.append(m.id)
+            if rep:
+                await self.chamar("post", lambda: self.cri.delete_messages(destino, rep))
+                apagados += len(rep)
+                supa.evento("ok", f"🧹 CINEMATT Desenhos: apaguei {len(rep)} post(s) repetido(s)")
+        await self.aviso(f"🧹 Limpeza de posts repetidos: {apagados} apagado(s).")
+
     async def reeditar_posts(self):
         """Pedido do matt (13/12, conta virou Premium): reescreve o 1º post de cada canal e o post no CINEMATT
         Desenhos para os emojis Premium aparecerem. Dispara com config reeditar_posts = "sim"."""
@@ -477,12 +518,18 @@ class Publicador:
         texto, ents = L.post_do_canal(d, L.audio_do_post(trilhas))
         m = await self.primeiro_post(ent)
         if m:
-            await self.chamar("post", lambda: self.cri.edit_message(ent, m.id, texto, formatting_entities=ents))
+            try:
+                await self.chamar("post", lambda: self.cri.edit_message(ent, m.id, texto, formatting_entities=ents))
+            except errors.MessageNotModifiedError:
+                pass                                            # já estava certo
         if canal.get("post_vitrine_id") and canal.get("convite") and cfg.CANAL_VITRINE_ID:
             t2, e2 = L.com_assistir(texto, ents, canal["convite"])
             destino = await self.cri.get_entity(PeerChannel(cfg.CANAL_VITRINE_ID))
-            await self.chamar("post", lambda: self.cri.edit_message(destino, int(canal["post_vitrine_id"]), t2,
-                                                                      formatting_entities=e2))
+            try:
+                await self.chamar("post", lambda: self.cri.edit_message(destino, int(canal["post_vitrine_id"]), t2,
+                                                                          formatting_entities=e2))
+            except errors.MessageNotModifiedError:
+                pass
         supa.evento("ok", f"✏️ {canal['titulo']}: post atualizado para {L.audio_do_post(trilhas)}")
 
     async def postar_vitrine(self, ent):
@@ -520,12 +567,25 @@ class Publicador:
         ultima_contagem, avisou_cheio = time.time(), False
         ultima_reconc = ultima_final = 0
         while True:
+            if not cfg.sou_ativo():
+                print("[robô] outra instância assumiu: parando esta", flush=True)
+                for cli in (self.cri, self.lei):
+                    if cli:
+                        await cli.disconnect()                   # solta a sessão para a nova usar sozinha
+                await asyncio.sleep(10 ** 6)                     # fica parada até o Render desligar
+                continue
             if time.time() - ultima_reconc > 3600:
                 ultima_reconc = time.time()
                 try:
                     await self.reconciliar()
                 except Exception as e:
                     await self.aviso(f"⚠️ reconciliar falhou: {type(e).__name__}: {e}")
+            if supa.config_get("limpar_duplicados") == "sim":
+                supa.config_set("limpar_duplicados", "")
+                try:
+                    await self.limpar_duplicados()
+                except Exception as e:
+                    await self.aviso(f"⚠️ limpeza de repetidos falhou: {type(e).__name__}: {e}")
             if supa.config_get("reeditar_posts") == "sim":
                 supa.config_set("reeditar_posts", "")
                 try:

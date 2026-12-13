@@ -49,3 +49,11 @@ def cliente(qual):
     c = TelegramClient(StringSession(sessao), API_ID, API_HASH)
     c.flood_sleep_threshold = 60
     return c
+
+
+INSTANCIA = None     # id desta instância (app.py); só a "instancia_ativa" do Supabase publica
+
+
+def sou_ativo():
+    import supa
+    return INSTANCIA is None or supa.config_get("instancia_ativa") == INSTANCIA
