@@ -1,4 +1,4 @@
-"""Bot de panorama (@elanimatt_bot): avisos na hora e comandos /status, /pausar, /retomar, /fila, /revisao, /erros,
+"""Bot de panorama dos desenhos (token PAINEL_DESENHOS_BOT_TOKEN): avisos na hora e comandos /status, /pausar, /retomar, /fila, /revisao, /erros,
 /mensagemfinal (guarda a mensagem de finalização dos canais), /vermensagemfinal, /apagarmensagemfinal.
 Só responde aos donos (PAINEL_DONO_IDS). Para receber avisos, o dono precisa mandar /start ao bot uma vez."""
 from telethon import Button, TelegramClient, events
@@ -19,6 +19,8 @@ class Painel:
             return
         await self.bot.start(bot_token=cfg.BOT_TOKEN)
         b = self.bot
+        eu = await b.get_me()
+        print(f"[painel] bot @{eu.username} ligado; donos: {sorted(cfg.DONO_IDS)}", flush=True)
 
         def dono(ev):
             return ev.sender_id in cfg.DONO_IDS
@@ -70,6 +72,9 @@ class Painel:
         @b.on(events.NewMessage(pattern=r"^/start"))
         async def start(ev):
             if not dono(ev):
+                supa.evento("aviso", f"/start de quem não é dono: id {ev.sender_id}")
+                print(f"[painel] /start de quem não é dono: id {ev.sender_id}", flush=True)
+                await responder(ev, f"Este bot é só dos donos do CINEMATT Desenhos. Seu ID: {ev.sender_id}")
                 return
             supa.config_set(f"chat_dono_{ev.sender_id}", ev.chat_id)
             await responder(ev, "👋 Organizador CINEMATT DESENHOS. Vou te avisar aqui.\n/status · /fila · /revisao · /erros · /pausar · /retomar\n"
