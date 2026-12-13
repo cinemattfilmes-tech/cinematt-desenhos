@@ -38,6 +38,19 @@ async def batimento():
         await asyncio.sleep(30)
 
 
+def acordado():
+    """Plano grátis do Render dorme após 15 min sem visita: o próprio serviço se visita a cada 10 min
+    (o dos animes usa o UptimeRobot; aqui não depende de nada de fora)."""
+    import requests
+    url = os.environ.get("RENDER_EXTERNAL_URL")
+    while url:
+        time.sleep(600)
+        try:
+            requests.get(url + "/health", timeout=30)
+        except Exception:
+            pass
+
+
 async def principal():
     # Numa atualização o Render liga a versão nova antes de desligar a antiga. Espera a antiga sair antes de
     # conectar no Telegram: as mesmas sessões em dois lugares ao mesmo tempo podem derrubar o login.
@@ -66,4 +79,5 @@ async def principal():
 
 if __name__ == "__main__":
     threading.Thread(target=servidor_web, daemon=True).start()
+    threading.Thread(target=acordado, daemon=True).start()
     asyncio.run(principal())
