@@ -409,6 +409,44 @@ class Publicador:
         r = await self.chamar("post", lambda: self.cri.send_message(ent, m[0], formatting_entities=m[1], link_preview=False, silent=True))
         supa.config_set(chave, r.id)
 
+    async def reeditar_posts(self):
+        """Pedido do matt (13/12, conta virou Premium): reescreve o 1º post de cada canal e o post no CINEMATT
+        Desenhos para os emojis Premium aparecerem. Dispara com config reeditar_posts = "sim"."""
+        n = 0
+        for c in supa.select("canal", "canal_id=not.is.null"):
+            if c.get("dono", "desenhos") != "desenhos":
+                continue
+            filtro = f"tmdb_tipo=eq.{c['tmdb_tipo']}&tmdb_id=eq.{c['tmdb_id']}"
+            trilhas = sorted({e["audio"] for e in supa.select("envio", filtro, colunas="audio")})
+            if not trilhas:
+                continue
+            try:
+                d = L.detalhes(c["tmdb_tipo"], c["tmdb_id"])
+                await self.atualizar_posts(d, trilhas, InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"])), c)
+                n += 1
+            except Exception as e:
+                if "not modified" not in str(e).lower():
+                    await self.aviso(f"⚠️ reeditar {c.get('titulo')}: {type(e).__name__}: {e}")
+        await self.aviso(f"✏️ Reeditei os posts de {n} canal(is) (emojis Premium).")
+
+    async def finais_pendentes(self):
+        """Mensagem final cadastrada depois: manda nos canais já concluídos que ainda não têm (pedido do matt)."""
+        from painel import mensagem_final
+        if not mensagem_final():
+            return
+        for c in supa.select("canal", "canal_id=not.is.null&estado=eq.completo"):
+            if c.get("dono", "desenhos") != "desenhos" or c.get("semanal") or supa.config_get(f"final_{c['canal_id']}"):
+                continue
+            filtro = f"tmdb_tipo=eq.{c['tmdb_tipo']}&tmdb_id=eq.{c['tmdb_id']}"
+            try:
+                d = L.detalhes(c["tmdb_tipo"], c["tmdb_id"])
+                eps = supa.select("envio", filtro)
+                if eps and not d.get("lancando") and self.concluido(d, c["tmdb_tipo"], eps):
+                    await self.mandar_final(InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"])), c)
+                    supa.evento("ok", f"🏁 {c['titulo']}: mensagem final enviada")
+            except Exception as e:
+                await self.aviso(f"⚠️ mensagem final em {c.get('titulo')}: {type(e).__name__}: {e}")
+
     async def primeiro_post(self, ent):
         async for m in self.cri.iter_messages(ent, reverse=True, limit=5):
             if not getattr(m, "action", None) and (m.message or m.media):
@@ -461,7 +499,7 @@ class Publicador:
         canais = await self.contar_canais()
         supa.config_set("canais_conta", canais)
         ultima_contagem, avisou_cheio = time.time(), False
-        ultima_reconc = 0
+        ultima_reconc = ultima_final = 0
         while True:
             if time.time() - ultima_reconc > 3600:
                 ultima_reconc = time.time()
@@ -469,6 +507,18 @@ class Publicador:
                     await self.reconciliar()
                 except Exception as e:
                     await self.aviso(f"⚠️ reconciliar falhou: {type(e).__name__}: {e}")
+            if supa.config_get("reeditar_posts") == "sim":
+                supa.config_set("reeditar_posts", "")
+                try:
+                    await self.reeditar_posts()
+                except Exception as e:
+                    await self.aviso(f"⚠️ reeditar posts falhou: {type(e).__name__}: {e}")
+            if time.time() - ultima_final > 300:
+                ultima_final = time.time()
+                try:
+                    await self.finais_pendentes()
+                except Exception as e:
+                    await self.aviso(f"⚠️ mensagens finais falharam: {type(e).__name__}: {e}")
             if supa.config_get("pausado", "sim") == "sim":
                 await asyncio.sleep(30)
                 continue

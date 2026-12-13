@@ -76,6 +76,17 @@ def temp_ep(texto):
     mt, me = RE_TEMP.search(texto), RE_EPN.search(texto)
     if mt and me:
         return int(next(x for x in mt.groups() if x)), int(next(x for x in me.groups() if x))
+    if me:
+        return None, int(next(x for x in me.groups() if x))      # numeração corrida (convertida depois)
+    return None, None
+
+
+def absoluto_para_temp(n, contagem):
+    """Episódio 61 corrido -> (temporada, episódio) pela contagem do TMDB (sem temporadas extras)."""
+    for t in sorted(contagem):
+        if n <= contagem[t]:
+            return t, n
+        n -= contagem[t]
     return None, None
 
 
@@ -125,7 +136,8 @@ async def uma_serie(cli, s):
     d = identificar.detalhes("tv", s["tid"])
     nomes = nomes_da_serie(d)
     minutos = (d.get("episode_run_time") or [0])[0] or ((d.get("last_episode_to_air") or {}).get("runtime") or 0)
-    achados = {}          # "audio|t|ep" -> lista de candidatos
+    achados = {}          # "audio|t|ep" -> lista de candidatos ("?" = áudio não escrito: vai para a detecção)
+    contagem = {int(t): v["eps"] for t, v in s["temporadas"].items() if not v["extra"] and v["eps"]}
     por_canal = {}
     consultas = sorted({n for n in nomes if n}, key=len)[:3]
     for q in consultas:
@@ -142,7 +154,7 @@ async def uma_serie(cli, s):
         if ch is None:
             continue
         titulo_canal = getattr(ch, "title", "") or ""
-        vistos = set()
+        vistos, do_canal = set(), []
         for q in consultas:
             try:
                 ms = await chamar(lambda: cli.get_messages(ch, search=q, filter=InputMessagesFilterVideo(), limit=1500))
@@ -157,24 +169,41 @@ async def uma_serie(cli, s):
                 texto = f"{m.message or ''}\n{arq}"
                 if m.document.mime_type != "video/mp4" or not tem_nome(texto, nomes) or not duracao_ok(m, minutos):
                     continue
-                t, ep = temp_ep(texto)
-                if not t or not ep:
+                t, ep = temp_ep(m.message or "")          # o que está escrito no Telegram vem primeiro (matt)
+                if not ep:
+                    t, ep = temp_ep(arq)
+                if not ep:
                     continue
-                audio = segmentar.audio_de(texto) or segmentar.audio_de(titulo_canal)
-                if audio not in ("dublado", "legendado"):
+                audio = (segmentar.audio_de(m.message or "") or segmentar.audio_de(arq)
+                         or segmentar.audio_de(titulo_canal) or "?")
+                if audio == "dual":
                     continue
+                do_canal.append((m, t, ep, audio, arq))
+            await asyncio.sleep(2)
+        # numeração corrida: só quando o canal passa do total da T1 (senão pode ser a T2 numerada desde o 1)
+        sem_t = [x for x in do_canal if x[1] is None]
+        corrida = bool(sem_t) and max(x[2] for x in sem_t) > contagem.get(1, 10 ** 6)
+        for m, t, ep, audio, arq in do_canal:
+            if t is None:
+                if not corrida:
+                    continue
+                t, ep = absoluto_para_temp(ep, contagem)
+                if t is None:
+                    continue
+            if True:
                 h = max((getattr(a, "h", 0) or 0) for a in m.document.attributes)
                 achados.setdefault(f"{audio}|{t}|{ep}", []).append({
                     "chat_id": int(f"-100{ch.id}"), "username": getattr(ch, "username", None), "canal": titulo_canal,
                     "msg_id": m.id, "doc_id": m.document.id, "dur": getattr(m.file, "duration", 0), "h": h,
                     "texto": (m.message or "")[:300], "arquivo": arq})
-            await asyncio.sleep(2)
     # quais temporadas que faltavam ficaram completas
     completou = {}
     for audio, faltas in s["faltam"].items():
         for t, eps in faltas.items():
             if all(f"{audio}|{t}|{n}" in achados for n in eps):
                 completou.setdefault(audio, []).append(int(t))
+            elif all(f"{audio}|{t}|{n}" in achados or f"?|{t}|{n}" in achados for n in eps):
+                completou.setdefault(f"{audio}?", []).append(int(t))
     return {"tid": s["tid"], "nome": s["nome"], "nomes": nomes, "minutos": minutos,
             "canais": [(getattr(ch, "title", "?"), n) for _, (n, ch) in top], "achados": achados,
             "completou": completou}
