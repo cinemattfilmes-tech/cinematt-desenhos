@@ -17,6 +17,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import json  # noqa: E402
 import re  # noqa: E402
 import unicodedata  # noqa: E402
 import identificar  # noqa: E402  (detalhes do TMDB com o cache da Fase 0)
@@ -304,6 +305,47 @@ def marcar_conferir(c):
           AND d.detalhe LIKE '%padrão do matt%'"""))
 
 
+_BUSCA = None
+
+
+def extras_da_busca(tid, linhas, ruins):
+    """Episódios achados pela busca no Telegram inteiro (robo/busca_series.py → busca_series.json) para os buracos.
+    Dublado aceita áudio não escrito ("?" → dublado, regra do matt; vai marcado para ele conferir); legendado só com
+    "legendado" escrito. Entra só onde a fonte principal não tem o episódio (ou o dela não confere)."""
+    global _BUSCA
+    if _BUSCA is None:
+        arq = RAIZ / "busca_series.json"
+        _BUSCA = json.loads(arq.read_text(encoding="utf-8")) if arq.exists() else {}
+    s = _BUSCA.get(str(tid)) or next((v for v in _BUSCA.values() if v.get("tid") == tid), None)
+    if not s:
+        return []
+    tem = {(r["audio"], r["temporada"], r["episodio"]) for r in linhas
+           if (r["temporada"], r["episodio"]) not in ruins.get(r["audio"], set())}
+    usados = {r["doc_id"] for r in linhas}
+    extras = []
+    for audio in ("dublado", "legendado"):
+        chaves = {(int(k.split("|")[1]), int(k.split("|")[2])) for k in s["achados"] if k.split("|")[0] in (audio, "?")}
+        for t, n in sorted(chaves):
+            if (audio, t, n) in tem:
+                continue
+            cands = [(c, False) for c in s["achados"].get(f"{audio}|{t}|{n}", [])]
+            if audio == "dublado":
+                cands += [(c, True) for c in s["achados"].get(f"?|{t}|{n}", [])]
+            cands = [x for x in cands if x[0]["doc_id"] not in usados]
+            if not cands:
+                continue
+            c, deduzido = max(cands, key=lambda x: (not x[1], x[0].get("h") or 0))
+            usados.add(c["doc_id"])
+            fonte = "busca: " + (f"@{c['username']} | " if c.get("username") else "") + (c.get("canal") or "")
+            extras.append({"tmdb_tipo": "tv", "tmdb_id": tid, "temporada": t, "audio": audio, "episodio": n,
+                           "fonte": fonte[:200], "chat_id": c["chat_id"], "msg_id": c["msg_id"], "doc_id": c["doc_id"],
+                           "altura": c.get("h"), "legenda": c.get("texto") or "", "nome_arquivo": c.get("arquivo"),
+                           "duracao": c.get("dur"), "bloco_titulo": None, "cabecalho_texto": None})
+            if deduzido:
+                CONFERIR.add((c["chat_id"], c["msg_id"]))
+    return extras
+
+
 def planos():
     global _CON
     c = _CON = sqlite3.connect(RAIZ / "fase0_desenhos.db", timeout=60)
@@ -362,6 +404,7 @@ def planos():
             eps = []
             parou = set()                                         # áudio que já teve temporada incompleta
             ruins = {au: episodios_ruins(linhas, temps, au) for au in ("dublado", "legendado")}
+            linhas = list(linhas) + extras_da_busca(tid, linhas, ruins)     # buracos preenchidos pela busca global
             for t, total in sorted(temps.items()):
                 for audio in ("dublado", "legendado"):
                     if audio in parou:

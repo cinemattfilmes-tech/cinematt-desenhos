@@ -6,6 +6,7 @@ Contas:
   leitura (matt): só no modo 'passagem' — copia o episódio do grupo-fonte para o canal de passagem.
 """
 import asyncio
+import re
 import io
 import random
 import time
@@ -228,6 +229,17 @@ class Publicador:
             await self.chamar("post", lambda: self.cri.send_message(ch, texto, formatting_entities=ents, silent=True))
         return linha
 
+    async def pegar_fonte(self, cli, e):
+        """Mensagem de origem. Canal achado pela busca global e que a conta não segue: abre pelo @username
+        (fonte = "busca: @canal | Nome")."""
+        try:
+            return await cli.get_messages(int(e["chat_id"]), ids=int(e["msg_id"]))
+        except ValueError:
+            m = re.search(r"@(\w{4,})", e.get("fonte") or "")
+            if not m:
+                raise
+            return await cli.get_messages(await cli.get_entity(m.group(1)), ids=int(e["msg_id"]))
+
     async def enviar_episodio(self, e, ent, legenda):
         """Cópia sem autor + capa preta + legenda, num envio só. Confere o arquivo (doc_id) em cada etapa."""
         # já chegou e o registro se perdeu (reinício, ou o Telegram respondeu tarde e o envio foi repetido):
@@ -236,7 +248,7 @@ class Publicador:
         if ultima and ultima.document and ultima.document.id == int(e["doc_id"]):
             return ultima.id
         if cfg.MODO_VIDEO == "passagem":
-            fonte = await self.lei.get_messages(int(e["chat_id"]), ids=int(e["msg_id"]))
+            fonte = await self.pegar_fonte(self.lei, e)
             if not fonte or not fonte.document or fonte.document.id != int(e["doc_id"]):
                 raise RuntimeError(f"arquivo da fonte mudou ou sumiu (msg {e['msg_id']})")
             dd = fonte.document
@@ -250,7 +262,7 @@ class Publicador:
             doc = meio.document
         else:
             meio = None
-            fonte = await self.cri.get_messages(int(e["chat_id"]), ids=int(e["msg_id"]))
+            fonte = await self.pegar_fonte(self.cri, e)
             if not fonte or not fonte.document or fonte.document.id != int(e["doc_id"]):
                 raise RuntimeError(f"arquivo da fonte mudou ou sumiu (msg {e['msg_id']})")
             doc = fonte.document
