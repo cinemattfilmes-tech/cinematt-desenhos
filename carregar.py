@@ -18,6 +18,7 @@ sys.path.insert(0, str(RAIZ))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import re  # noqa: E402
+import unicodedata  # noqa: E402
 import identificar  # noqa: E402  (detalhes do TMDB com o cache da Fase 0)
 import segmentar  # noqa: E402
 import supa  # noqa: E402
@@ -25,7 +26,8 @@ import tmdb_util  # noqa: E402
 
 # ---- travas dos desenhos (conferência de 13/12 achou: vídeo de outro filme dentro do certo, versão com atores no
 # lugar da animação, áudio trocado, série com atores, episódio fora de ordem). O que não passa fica de fora.
-RE_ANO = re.compile(r"(?<!\d)(19[2-9]\d|20[0-3]\d)(?!\d)")
+RE_ANO = re.compile(r"(?<![\dx])(18[89]\d|19\d\d|20[0-3]\d)(?![\dxp])", re.I)   # não pega 1920x800 nem 1080p
+RE_EP_LISTA = re.compile(r"^\s*\d{1,3}\s*[-–.]\s")   # "01 - Noite de Natal": episódio de série, não filme
 RE_SXE = re.compile(r"\bS(\d{1,2})\s*E(\d{1,3})\b|(?<![\dx])(\d{1,2})x(\d{1,3})(?![\dx])", re.I)
 _CON = None
 EXCLUIR = {("tv", 32605)}   # O Show dos Looney Tunes: o matt já tem o canal dele
@@ -33,7 +35,8 @@ GENERICOS = {"o filme", "the movie", "filme", "colecao", "collection"}
 
 
 def _n(t):
-    return tmdb_util.norm((t or "").replace("_", " ").replace(".", " "))
+    t = "".join(ch for ch in (t or "") if unicodedata.category(ch) != "Cf")   # tira caracteres invisíveis (Espad‪a‬)
+    return tmdb_util.norm(t.replace("_", " ").replace(".", " "))
 
 
 def textos(e):
@@ -46,14 +49,65 @@ def e_animacao(d):
     return any(g.get("id") == 16 for g in d.get("genres", []))
 
 
-def titulo_no_texto(d, texto):
-    t = _n(texto)
-    for nome in (d.get("title"), d.get("name"), d.get("original_title"), d.get("original_name")):
-        if not nome:
+PARADAS = {"o", "a", "os", "as", "e", "de", "do", "da", "dos", "das", "the", "of", "and", "um", "uma", "em", "no",
+           "na", "s", "et", "le", "la", "les", "du", "des", "y", "el", "en", "to", "in"}
+ROMANOS = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6"}
+
+
+def palavras(t):
+    """Palavras normalizadas: 'II' → '2', plural simples tirado ('ninjas' = 'ninja')."""
+    out = []
+    for w in _n(t).split():
+        w = ROMANOS.get(w, w)
+        out.append(w[:-1] if len(w) > 4 and w.endswith("s") and not w.isdigit() else w)
+    return out
+
+
+def variantes(d):
+    """Nomes do filme: pt, original, inglês e títulos alternativos do TMDB (BR/PT/US/GB)."""
+    nomes = {d.get("title"), d.get("original_title")}
+    if d.get("id"):
+        nomes.add((tmdb_util.tmdb(f"/movie/{d['id']}", language="en-US") or {}).get("title"))
+        for x in (tmdb_util.tmdb(f"/movie/{d['id']}/alternative_titles") or {}).get("titles", []):
+            if x.get("iso_3166_1") in ("BR", "PT", "US", "GB"):
+                nomes.add(x.get("title"))
+    return [n for n in nomes if n]
+
+
+def titulo_no_texto(d, texto, minimo=1):
+    """O nome do filme está no texto: todas as palavras importantes de algum dos nomes (ou 80% se tem 5+). Se logo
+    depois da última palavra do nome vem um número de continuação que o nome não tem ('Kung Fu Panda 4',
+    'Frozen II', 'Pets ... Bichos 2'), é outro filme. minimo = nº mínimo de palavras importantes."""
+    tw = palavras(texto)
+    ts = set(tw)
+    for nome in variantes(d):
+        imp = [w for w in palavras(nome) if w not in PARADAS]
+        if len(imp) < minimo or not imp:
             continue
-        partes = [nome] + re.split(r"\s*[:\-–]\s*", nome)
-        if any(len(_n(x)) >= 4 and _n(x) not in GENERICOS and _n(x) in t for x in partes):
-            return True
+        achou = sum(1 for w in imp if w in ts)
+        if achou < (len(imp) if len(imp) < 5 else 0.8 * len(imp)):
+            continue
+        ult = imp[-1]
+        # (se depois do número o nome recomeça, é numeração de arquivo: "Imperador 2_A_Nova_Onda...")
+        continuacao = any(tw[i] == ult and i + 1 < len(tw) and tw[i + 1] in {"2", "3", "4", "5", "6", "7", "8", "9"}
+                          and tw[i + 1] not in imp and imp[0] not in tw[i + 2:i + 5] for i in range(len(tw)))
+        if continuacao:
+            continue
+        return True
+    return False
+
+
+def outro_filme_no_ano(d, ano_video):
+    """Existe OUTRO filme com o mesmo nome lançado no ano escrito no vídeo? (Cinderela 2015, Mulan 2020...)"""
+    meus = {_n(x) for x in variantes(d)}
+    for nome in {d.get("title"), d.get("original_title")} - {None}:
+        res = (tmdb_util.tmdb("/search/movie", query=nome, year=ano_video, language="pt-BR") or {}).get("results", [])
+        for r in res[:10]:
+            if r.get("id") == d.get("id"):
+                continue
+            deles = {_n(r.get("title")), _n(r.get("original_title"))} - {""}
+            if any(m and (m == x or f" {m} " in f" {x} ") for m in meus for x in deles):
+                return True
     return False
 
 
@@ -61,7 +115,7 @@ def homonimo_maior(d, votos):
     """Existe filme NÃO animado com o mesmo nome e ano (±1) e mais votos? Então o vídeo provavelmente é ele
     (ex.: Scare Package 2019, terror com atores, x animação obscura de mesmo nome)."""
     ano = int((d.get("release_date") or "0")[:4] or 0)
-    meus = {_n(d.get("title")), _n(d.get("original_title"))} - {""}
+    meus = {_n(x) for x in variantes(d)} - {""}
     for nome in meus:
         for r in (tmdb_util.tmdb("/search/movie", query=nome, language="pt-BR") or {}).get("results", [])[:20]:
             if r.get("id") == d.get("id") or 16 in (r.get("genre_ids") or []):
@@ -73,44 +127,110 @@ def homonimo_maior(d, votos):
     return False
 
 
-def nome_ambiguo(c, e):
-    """Vários filmes do catálogo com exatamente o nome do bloco (ex.: 'Tom & Jerry')."""
+def nome_ambiguo(c, e, votos=0):
+    """Outro filme do catálogo com exatamente o nome do bloco e votos relevantes (>= 10% deste). Ex.: 'Tom & Jerry'.
+    Um curta obscuro de mesmo nome não atrapalha (A Princesa e o Sapo)."""
     n = tmdb_util.norm(e["bloco_titulo"] or "")
-    return c.execute("SELECT COUNT(DISTINCT tmdb_id) FROM catalogo_nomes WHERE nome_norm=? AND tipo='movie'",
-                     (n,)).fetchone()[0] > 1
+    ids = [r[0] for r in c.execute("SELECT DISTINCT tmdb_id FROM catalogo_nomes WHERE nome_norm=? AND tipo='movie'", (n,))]
+    if len(ids) <= 1:
+        return False
+    vs = sorted((c.execute("SELECT votos FROM catalogo WHERE tipo='movie' AND tmdb_id=?", (i,)).fetchone() or [0])[0] or 0
+                for i in ids)
+    return len(vs) > 1 and vs[-2] >= 0.1 * max(votos, vs[-1])
 
 
 def filme_ok(e, d, votos):
-    """Vídeo de filme confere com o filme do TMDB: sem marca de episódio, áudio escrito igual ao da trilha,
-    ano escrito = ano do filme (ou +1, lançamento no Brasil) e, se a legenda é descritiva (tem ano), o nome do filme
-    nela. Sem ano em lugar nenhum: só filme conhecido (>= 50 votos), para não casar curta obscuro de mesmo nome."""
+    return motivo_filme(e, d, votos) is None
+
+
+def motivo_filme(e, d, votos):
+    """Vídeo de filme confere com o filme do TMDB (None = ok; senão o motivo). O ano é só pista (matt, 13/12: "o ano
+    não é problema se o filme for o certo"): ano diferente só corta se existe OUTRO filme com esse nome naquele ano."""
     video, bloco = textos(e)
-    if RE_SXE.search(video):
-        return False
+    m_lista = RE_EP_LISTA.search(e["legenda"] or "")
+    # "01 - Noite de Natal" é episódio; "1 - Yu-Gi-Oh! O Filme..." é só a numeração do canal (o nome vem depois)
+    if m_lista and (any(_n(x).startswith(m_lista.group(0).strip(" -–.").strip()) for x in variantes(d))
+                    or titulo_no_texto(d, (e["legenda"] or "")[m_lista.end():], minimo=3)
+                    or (titulo_no_texto(d, (e["legenda"] or "")[m_lista.end():], minimo=2)
+                        and titulo_no_texto(d, e["bloco_titulo"] or ""))):
+        m_lista = None
+    if RE_SXE.search(video) or m_lista:
+        return "marca de episódio"
     a = segmentar.audio_de(video)
     if a in ("dublado", "legendado") and a != e["audio"]:
-        return False
+        return f"áudio escrito {a}"
     ano = int((d.get("release_date") or "0")[:4] or 0)
     anos = [int(x) for x in RE_ANO.findall(video)]
+    # filme pouco conhecido (curta obscuro de mesmo nome que um filme com atores) exige mais certeza
     if anos:
-        return any(x in (ano, ano + 1) for x in anos) and titulo_no_texto(d, video)
+        if not titulo_no_texto(d, video):
+            return "legenda sem o nome do filme"
+        if any(abs(x - ano) <= 1 for x in anos):
+            if votos < 30 and ano not in anos and not titulo_no_texto(d, video, minimo=2):
+                return "pouco conhecido, ano diferente e nome curto"
+            return None
+        if votos < 100 or not titulo_no_texto(d, video, minimo=2):
+            return f"ano {anos} ≠ {ano} e filme pouco conhecido ou nome curto"
+        outros = [x for x in set(anos) if outro_filme_no_ano(d, x)]
+        return f"ano {outros} é de outro filme com esse nome" if outros else None
     anos_b = [int(x) for x in RE_ANO.findall(bloco)]
-    if anos_b:
-        return any(x in (ano, ano + 1) for x in anos_b)
-    return votos >= 50 and not nome_ambiguo(_CON, e)
+    if anos_b and not any(abs(x - ano) <= 1 for x in anos_b):
+        if votos < 100 or not titulo_no_texto(d, f"{video} {e['bloco_titulo'] or ''}", minimo=2):
+            return f"ano do bloco {anos_b} ≠ {ano} e filme pouco conhecido ou nome curto"
+        outros = [x for x in set(anos_b) if outro_filme_no_ano(d, x)]
+        if outros:
+            return f"ano do bloco {outros} é de outro filme com esse nome"
+        if not titulo_no_texto(d, f"{video} {e['bloco_titulo'] or ''}"):
+            return "bloco com outro ano e sem o nome do filme"
+        return None
+    if votos < 10:
+        return "sem ano e muito pouco conhecido"
+    exato = {_n(x) for x in variantes(d)} & {_n(e["legenda"]), _n(e["bloco_titulo"])} - {""}
+    if votos < 50 and not exato and not titulo_no_texto(d, f"{video} {e['bloco_titulo'] or ''}", minimo=3):
+        return "sem ano e poucos votos"
+    if nome_ambiguo(_CON, e, votos):
+        return "sem ano e nome ambíguo"
+    return None
 
 
-def episodio_ok(e, t):
-    """Episódio de série: se o vídeo diz SxxEyy / NxMM, tem que ser exatamente esta temporada e episódio."""
+def rotulo(e):
     video, _ = textos(e)
-    a = segmentar.audio_de(video)
-    if a in ("dublado", "legendado") and a != e["audio"]:
-        return False
     m = RE_SXE.search(video)
-    if m:
-        s, n = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        return (int(s), int(n)) == (t, e["episodio"])
-    return True
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2))) if m.group(1) else (int(m.group(3)), int(m.group(4)))
+
+
+def episodios_ruins(linhas, temps, audio):
+    """Episódios de um áudio que não conferem. A fonte pode dividir as temporadas diferente do TMDB (ThunderCats
+    'S02E066', X-Men Evolution 'S01E14' = T2E1), então não exige SxxEyy igual: exige que a numeração escrita ANDE
+    junto com a posição (mesma temporada escrita: +1 por episódio; temporada escrita nova: recomeça ou continua a
+    contagem). Quebrou (Conde Von Pato T4: E05, E06, E07, E03...) → dali em diante não confere. Áudio escrito
+    diferente também não confere."""
+    ordem = sorted((r for r in linhas if r["audio"] == audio), key=lambda r: (r["temporada"], r["episodio"]))
+    absoluto = lambda t, n: sum(v for k, v in temps.items() if 1 <= k < t) + n
+    ruins, ant, ant_pos, quebrou = set(), None, None, False
+    for pos, r in enumerate(ordem):
+        chave = (r["temporada"], r["episodio"])
+        a = segmentar.audio_de(textos(r)[0])
+        if quebrou or (a in ("dublado", "legendado") and a != audio):
+            ruins.add(chave)
+            continue
+        lab = rotulo(r)
+        if lab is None:
+            continue
+        s_, n_ = lab
+        if ant is None:
+            ok = n_ in (r["episodio"], absoluto(*chave)) or (chave == (1, 1) and n_ == 1)
+        else:
+            k = pos - ant_pos
+            ok = (s_ == ant[0] and n_ == ant[1] + k) or (s_ > ant[0] and (n_ <= k or n_ == ant[1] + k))
+        if not ok:
+            quebrou = True
+            ruins.add(chave)
+            continue
+        ant, ant_pos = lab, pos
+    return ruins
 
 
 def alvo_temporadas(d, temps):
@@ -166,12 +286,13 @@ def planos():
             temps = {t: n for t, n in identificar.temporadas_tmdb(d).items() if t >= 1}
             eps = []
             parou = set()                                         # áudio que já teve temporada incompleta
+            ruins = {au: episodios_ruins(linhas, temps, au) for au in ("dublado", "legendado")}
             for t, total in sorted(temps.items()):
                 for audio in ("dublado", "legendado"):
                     if audio in parou:
                         continue                                  # nada depois de um buraco (matt, 12/12)
                     por_ep = {r["episodio"]: r for r in linhas if r["audio"] == audio and r["temporada"] == t
-                              and episodio_ok(r, t)}       # episódio que não confere vira buraco (corta dali)
+                              and (t, r["episodio"]) not in ruins[audio]}  # não confere = buraco (corta dali)
                     k = 0
                     while k + 1 in por_ep and k < total:          # completa, ou contínua desde o ep. 1
                         k += 1
