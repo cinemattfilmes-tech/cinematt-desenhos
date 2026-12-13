@@ -27,6 +27,9 @@ import tmdb_util  # noqa: E402
 # ---- travas dos desenhos (conferência de 13/12 achou: vídeo de outro filme dentro do certo, versão com atores no
 # lugar da animação, áudio trocado, série com atores, episódio fora de ordem). O que não passa fica de fora.
 RE_ANO = re.compile(r"(?<![\dx])(18[89]\d|19\d\d|20[0-3]\d)(?![\dxp])", re.I)   # não pega 1920x800 nem 1080p
+RE_PORTUGAL = re.compile(r"portugal|pt-pt|\U0001F1F5\U0001F1F9|europeu", re.I)   # dublagem de Portugal não é a BR
+RE_TRAILER = re.compile(r"\btrailer\b|\bteaser\b", re.I)
+RE_CAM = re.compile(r"cam-?rip|hd-?cam|telesync|[._ \[(]cam[._ \])]|[._ \[(]ts[._ \])]", re.I)
 RE_EP_LISTA = re.compile(r"^\s*\d{1,3}\s*[-–.]\s")   # "01 - Noite de Natal": episódio de série, não filme
 RE_SXE = re.compile(r"\bS(\d{1,2})\s*E(\d{1,3})\b|(?<![\dx])(\d{1,2})x(\d{1,3})(?![\dx])", re.I)
 _CON = None
@@ -143,6 +146,36 @@ def filme_ok(e, d, votos):
     return motivo_filme(e, d, votos) is None
 
 
+TECNICOS = set("""dublado dublada dub legendado legendada leg dual audio portugues ingles legenda legendas qualidade fhd hd
+uhd 4k 1080p 720p 480p 2160p web dl webrip bluray brrip bdrip hdrip dvdrip x264 x265 h264 h265 hevc aac ac3 ddp5 dd5 mp4 mkv
+m4v avi filme filmes lancamento resolucao idioma pixels pixel completo nacional download livre imagem cinema hdcam camrip
+torrent upload remasterizado remaster versao classica dublagem animacao animado desenho br pt brasil oficial hdr dsnp amzn nf
+yts mx am lt pahe in eu xyz com net org www canal grupo arquivo video parte sinopse genero ano duracao direcao bot""".split())
+
+
+def significativas(texto):
+    """Palavras de 'nome' no texto do vídeo (tira @canais, links, termos técnicos, números e palavras curtas)."""
+    t = re.sub(r"@\S+|https?://\S+|t\.me/\S+", " ", texto or "")
+    return [w for w in palavras(t) if w not in PARADAS and w not in TECNICOS and not w.isdigit() and len(w) > 2
+            and not re.search(r"baixar|series|filmes|torrent|mp4$|net$", w)]
+
+
+def _desleet(t):
+    """'Georg3_o Curios0' -> 'George o Curioso' (número no meio de palavra vira letra)."""
+    tab = {"3": "e", "0": "o", "4": "a", "1": "i", "5": "s", "7": "t"}
+    return re.sub(r"(?<=[A-Za-z])[013457]|[013457](?=[A-Za-z])", lambda m: tab[m.group(0)], t or "")
+
+
+def parecido(d, texto):
+    """Pelo menos 60% das palavras importantes de algum nome do filme aparecem (aceita 'Treinar o Seu Dragão')."""
+    ts = set(palavras(texto))
+    for nome in variantes(d):
+        imp = [w for w in palavras(nome) if w not in PARADAS]
+        if imp and (sum(1 for w in imp if w in ts) >= max(1, -(-len(imp) * 6 // 10)) or (len(imp[0]) >= 4 and imp[0] in ts)):
+            return True
+    return False
+
+
 def motivo_filme(e, d, votos):
     """Vídeo de filme confere com o filme do TMDB (None = ok; senão o motivo). O ano é só pista (matt, 13/12: "o ano
     não é problema se o filme for o certo"): ano diferente só corta se existe OUTRO filme com esse nome naquele ano."""
@@ -156,6 +189,10 @@ def motivo_filme(e, d, votos):
         m_lista = None
     if RE_SXE.search(video) or m_lista:
         return "marca de episódio"
+    # o vídeo tem um nome escrito (legenda/arquivo) e não é o deste filme: é outro filme, mesmo que o bloco diga este
+    # (Branca de Neve com vídeo de Star Wars IX). O bloco só vale quando o vídeo não tem nome nenhum.
+    if len(significativas(video)) >= 2 and not parecido(d, video) and not parecido(d, _desleet(video)):
+        return "vídeo com nome de outro filme"
     a = segmentar.audio_de(video)
     if a in ("dublado", "legendado") and a != e["audio"]:
         return f"áudio escrito {a}"
@@ -262,7 +299,7 @@ def planos():
         tipo, tid = a["tmdb_tipo"], a["tmdb_id"]
         if (tipo, tid) in EXCLUIR:
             continue
-        linhas = c.execute("""SELECT v.*, bv.legenda, bv.nome_arquivo, b.titulo bloco_titulo, b.cabecalho_texto
+        linhas = c.execute("""SELECT v.*, bv.legenda, bv.nome_arquivo, bv.duracao, b.titulo bloco_titulo, b.cabecalho_texto
             FROM versao v
             LEFT JOIN video_mapa m ON m.chat_id=v.chat_id AND m.msg_id=v.msg_id
             LEFT JOIN bloco_videos bv ON bv.bloco_id=m.bloco_id AND bv.msg_id=v.msg_id
@@ -275,7 +312,28 @@ def planos():
         if not e_animacao(d):
             continue                                              # série/filme com atores: fora
         if tipo == "movie":
+            # TODOS os vídeos do filme (não só o que o juntar escolheu): se o escolhido for de outro filme (Zootopia
+            # era "Better Man"), testa o próximo — matt, 13/12: "não perder coisas básicas como Toy Story dublado"
+            escolhidos = {(r["chat_id"], r["msg_id"]) for r in linhas}
+            linhas = c.execute("""SELECT m.tmdb_tipo, m.tmdb_id, 0 temporada, m.audio, 1 episodio, m.fonte, m.chat_id,
+                m.msg_id, m.doc_id, m.altura, bv.legenda, bv.nome_arquivo, bv.duracao, b.titulo bloco_titulo,
+                b.cabecalho_texto
+                FROM video_mapa m
+                JOIN bloco_videos bv ON bv.bloco_id=m.bloco_id AND bv.msg_id=m.msg_id
+                JOIN blocos b ON b.id=m.bloco_id
+                WHERE m.tmdb_tipo='movie' AND m.tmdb_id=? AND m.audio IN ('dublado','legendado')
+                GROUP BY m.chat_id, m.msg_id""", (tid,)).fetchall()
+            linhas.sort(key=lambda r: ((r["chat_id"], r["msg_id"]) not in escolhidos, -(r["altura"] or 0)))
             trilhas = {}
+            # vídeo de verdade: nada de trailer, tutorial de 19 s (Toy Story 5) nem metade do filme; CAM (gravação de
+            # cinema) só se não houver outro vídeo daquele áudio
+            rt = (d.get("runtime") or 0) * 60
+            linhas = [r for r in linhas if not ((0 < (r["duracao"] or 0) < 60) or (rt and 0 < (r["duracao"] or 0) < 0.5 * rt)
+                                                or (rt and (r["duracao"] or 0) > 2 * rt + 1200)
+                                                or (r["audio"] == "dublado" and RE_PORTUGAL.search(
+                                                    f"{r['nome_arquivo'] or ''} {r['legenda'] or ''}"))
+                                                or RE_TRAILER.search(f"{r['nome_arquivo'] or ''} {r['legenda'] or ''}"))]
+            linhas.sort(key=lambda r: bool(RE_CAM.search(r["nome_arquivo"] or "")))
             for r in linhas:
                 if filme_ok(r, d, a["votos"] or 0):
                     trilhas.setdefault(r["audio"], r)
