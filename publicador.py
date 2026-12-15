@@ -278,8 +278,16 @@ class Publicador:
                 id=InputDocument(doc.id, doc.access_hash, doc.file_reference), video_cover=self.capa)))
         try:
             r = await self.chamar("enviar", mandar)
-        except errors.FileReferenceExpiredError:
-            await self.subir_capa()                               # a referência da capa venceu: sobe de novo
+        except errors.RPCError as x:
+            # referência vencida: da capa (FILE_REFERENCE_COVER_EXPIRED — o Telethon não tem classe própria para
+            # esse, vinha como BadRequestError e o título ia para "erro" depois de 3 tentativas, 15/12) ou do vídeo
+            if "FILE_REFERENCE" not in str(x):
+                raise
+            await self.subir_capa()                               # capa nova, referência nova
+            novo = await self.cri.get_messages(PeerChannel(self.passagem), ids=meio.id) if meio \
+                else await self.pegar_fonte(self.cri, e)
+            if novo and novo.document and novo.document.id == doc.id:
+                doc = novo.document                               # vídeo com referência fresca também
             r = await self.chamar("enviar", mandar)
         msg = r if hasattr(r, "media") and not hasattr(r, "updates") else \
             next(u.message for u in r.updates if getattr(u, "message", None) and hasattr(u.message, "id"))
