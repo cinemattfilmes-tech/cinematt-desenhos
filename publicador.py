@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 from telethon import errors
-from telethon.tl.functions.channels import CreateChannelRequest, EditAdminRequest, EditPhotoRequest, GetFullChannelRequest
+from telethon.tl.functions.channels import CreateChannelRequest, DeleteChannelRequest, EditAdminRequest, EditPhotoRequest, GetFullChannelRequest
 from telethon.tl.functions.messages import (ExportChatInviteRequest, GetDialogFiltersRequest, SendMediaRequest,
                                             UpdateDialogFilterRequest, UploadMediaRequest)
 from telethon.tl.types import (ChatAdminRights, DialogFilter, InputChatUploadedPhoto, InputDocument, InputMediaDocument,
@@ -408,6 +408,27 @@ class Publicador:
                                          "atualizado_em": agora()})
             await self.aviso(f"🔁 {c.get('titulo')}: apaguei {len(ids)} mensagem(ns) para reenviar tudo em ordem.")
 
+    async def apagar_canal(self, pedido):
+        """Apaga de vez o canal de um título que não devia ter sido feito (ex.: anime na linha dos desenhos) e tira
+        o título da fila. Só a pedido (config apagar_canal = "tv:105248"; ok do matt em 15/12 para o Cyberpunk).
+        Travas: só canal da CINEMATT desenhos, que não é semanal e que não tem post na vitrine."""
+        for item in [x for x in str(pedido).split(",") if ":" in x]:
+            tipo, tid = item.split(":")[0].strip(), int(item.split(":")[1])
+            filtro = f"tmdb_tipo=eq.{tipo}&tmdb_id=eq.{tid}"
+            c = (supa.select("canal", filtro) or [None])[0]
+            if not c or not c.get("canal_id") or c.get("dono", "desenhos") != "desenhos" or c.get("semanal") \
+                    or c.get("post_vitrine_id"):
+                await self.aviso(f"⚠️ apagar {item}: pulei (sem canal, não é da CINEMATT, semanal ou já tem post na vitrine)")
+                continue
+            ent = InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"]))
+            await self.chamar("post", lambda: self.cri(DeleteChannelRequest(ent)))
+            supa.config_set(f"final_{c['canal_id']}", "")
+            supa.delete("envio", filtro)
+            supa.delete("canal", filtro)
+            supa.update("fila", filtro, {"estado": "pular", "erro": "canal apagado a pedido do matt",
+                                         "atualizado_em": agora()})
+            await self.aviso(f"🗑️ {c.get('titulo')}: canal apagado e título fora da fila.")
+
     @staticmethod
     def concluido(d, tipo, eps):
         """Filme e coleção: sempre. Série: algum áudio tem TODAS as temporadas do TMDB completas (sem buraco)."""
@@ -618,6 +639,13 @@ class Publicador:
                     await self.finais_pendentes()
                 except Exception as e:
                     await self.aviso(f"⚠️ mensagens finais falharam: {type(e).__name__}: {e}")
+            apg = supa.config_get("apagar_canal")
+            if apg:
+                supa.config_set("apagar_canal", "")
+                try:
+                    await self.apagar_canal(apg)
+                except Exception as e:
+                    await self.aviso(f"⚠️ apagar canal falhou: {type(e).__name__}: {e}")
             if supa.config_get("pausado", "sim") == "sim":
                 await asyncio.sleep(30)
                 continue
