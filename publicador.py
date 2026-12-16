@@ -371,6 +371,15 @@ class Publicador:
         hoje = supa.select("canal", "criado_em=gt." + utc(inicio), colunas="criado_em")
         if len(hoje) >= limite:
             return False
+        # matt (15/12): começar à meia-noite faz o dia acabar cedo demais. Canal novo só a partir das 8h
+        # (config hora_inicio), a não ser que não caiba tudo até a meia-noite (~1 por hora): aí começa mais cedo.
+        try:
+            h_ini = int(float(supa.config_get("hora_inicio") or 8))
+        except ValueError:
+            h_ini = 8
+        h_ini = max(0, min(23, h_ini, 24 - (limite - len(hoje))))
+        if agora_.hour < h_ini:
+            return False
         if hoje:
             ultimo = max(datetime.fromisoformat(r["criado_em"]) for r in hoje)
             sobra = (inicio + timedelta(days=1) - agora_).total_seconds()
