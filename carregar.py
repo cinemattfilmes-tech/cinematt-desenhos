@@ -32,7 +32,9 @@ RE_PORTUGAL = re.compile(r"portugal|pt-pt|\U0001F1F5\U0001F1F9|europeu", re.I)  
 RE_TRAILER = re.compile(r"\btrailer\b|\bteaser\b", re.I)
 RE_CAM = re.compile(r"cam-?rip|hd-?cam|telesync|[._ \[(]cam[._ \])]|[._ \[(]ts[._ \])]", re.I)
 RE_EP_LISTA = re.compile(r"^\s*\d{1,3}\s*[-–.]\s")   # "01 - Noite de Natal": episódio de série, não filme
-RE_SXE = re.compile(r"\bS(\d{1,2})\s*E(\d{1,3})\b|(?<![\dx])(\d{1,2})x(\d{1,3})(?![\dx])", re.I)
+# S01E05 grudado no nome ("ScavengersReignS01E05_1080p") também vale; "DD51x264" (áudio 5.1 + codec) não é 51x264
+# (Planeta dos Abutres perdeu o dublado inteiro por isso, revisão 23/12)
+RE_SXE = re.compile(r"(?<!\d)S(\d{1,2})\s*E(\d{1,3})(?!\d)|(?<![A-Za-z\dx])(\d{1,2})x(\d{1,3})(?![\dx])(?<!x26[45])", re.I)
 _CON = None
 EXCLUIR = {("tv", 32605)}   # O Show dos Looney Tunes: o matt já tem o canal dele
 GENERICOS = {"o filme", "the movie", "filme", "colecao", "collection"}
@@ -195,7 +197,7 @@ def motivo_filme(e, d, votos):
     if len(significativas(video)) >= 2 and not parecido(d, video) and not parecido(d, _desleet(video)):
         return "vídeo com nome de outro filme"
     a = segmentar.audio_de(video)
-    if a in ("dublado", "legendado") and a != e["audio"]:
+    if a in ("dublado", "legendado") and a != e["audio"] and ouvido(e) != e["audio"]:
         return f"áudio escrito {a}"
     ano = int((d.get("release_date") or "0")[:4] or 0)
     anos = [int(x) for x in RE_ANO.findall(video)]
@@ -251,14 +253,16 @@ def episodios_ruins(linhas, temps, audio):
     for pos, r in enumerate(ordem):
         chave = (r["temporada"], r["episodio"])
         a = segmentar.audio_de(textos(r)[0])
-        if quebrou or (a in ("dublado", "legendado") and a != audio):
+        if quebrou or (a in ("dublado", "legendado") and a != audio and ouvido(r) != audio):
             ruins.add(chave)
             continue
         lab = rotulo(r)
         if lab is None:
             continue
         s_, n_ = lab
-        if ant is None:
+        if lab == chave:                 # etiqueta igual ao episódio: certo, mesmo com buraco antes (Jovens Titãs S03E11)
+            ok = True
+        elif ant is None:
             ok = n_ in (r["episodio"], absoluto(*chave)) or (chave == (1, 1) and n_ == 1)
         else:
             k = pos - ant_pos
@@ -292,6 +296,18 @@ def completo(d, temps, eps):
 CONFERIR = set()     # (chat_id, msg_id) com áudio deduzido "dublado" sem nada escrito na fonte (o bot avisa o matt)
 
 
+_OUVIDOS = None
+
+
+def ouvido(r):
+    """Áudio que o ouvir.py escutou nesse vídeo (ouvidos.json); None se não foi ouvido com clareza."""
+    global _OUVIDOS
+    if _OUVIDOS is None:
+        arq = RAIZ / "ouvidos.json"
+        _OUVIDOS = json.loads(arq.read_text(encoding="utf-8")) if arq.exists() else {}
+    return _OUVIDOS.get(f"{r['chat_id']}|{r['msg_id']}")
+
+
 def marcar_conferir(c):
     """matt (13/12): áudio não escrito vira dublado; ao publicar, o bot avisa para ele conferir (e editar se for leg)."""
     CONFERIR.clear()
@@ -303,9 +319,17 @@ def marcar_conferir(c):
         JOIN audio_detectado d ON d.tmdb_tipo=m.tmdb_tipo AND d.tmdb_id=m.tmdb_id AND d.fonte=m.fonte
         WHERE m.audio='dublado' AND (i.audio IS NULL OR i.audio NOT IN ('dublado','legendado'))
           AND d.detalhe LIKE '%padrão do matt%'"""))
+    CONFERIR.difference_update([k for k in CONFERIR if ouvido({"chat_id": k[0], "msg_id": k[1]}) == "dublado"])   # já ouvi: é dublado
 
 
 _BUSCA = None
+
+
+def de_outra(tid, x):
+    """Vídeo da busca com o nome de outra série que contém o desta (Liga da Justiça SEM LIMITES dentro de Liga da Justiça)."""
+    import juntar
+    meu, outro = juntar.nome_de_outra(_CON, tid, (x.get("arquivo"), (x.get("texto") or "")[:200]))
+    return bool(outro and (not meu or (f" {meu} " in f" {outro} " and meu != outro)))
 
 
 def extras_da_busca(tid, linhas, ruins):
@@ -331,7 +355,7 @@ def extras_da_busca(tid, linhas, ruins):
             cands = [(c, False) for c in s["achados"].get(f"{audio}|{t}|{n}", [])]
             if audio == "dublado":
                 cands += [(c, True) for c in s["achados"].get(f"?|{t}|{n}", [])]
-            cands = [x for x in cands if x[0]["doc_id"] not in usados]
+            cands = [x for x in cands if x[0]["doc_id"] not in usados and not de_outra(tid, x[0])]
             if not cands:
                 continue
             c, deduzido = max(cands, key=lambda x: (not x[1], x[0].get("h") or 0))
@@ -341,7 +365,10 @@ def extras_da_busca(tid, linhas, ruins):
                            "fonte": fonte[:200], "chat_id": c["chat_id"], "msg_id": c["msg_id"], "doc_id": c["doc_id"],
                            "altura": c.get("h"), "legenda": c.get("texto") or "", "nome_arquivo": c.get("arquivo"),
                            "duracao": c.get("dur"), "bloco_titulo": None, "cabecalho_texto": None})
-            if deduzido:
+            if ouvido(c) in ("legendado", "original") and audio == "dublado":
+                extras.pop()                       # escutado: não é dublado
+                continue
+            if deduzido and ouvido(c) != "dublado":
                 CONFERIR.add((c["chat_id"], c["msg_id"]))
     return extras
 
@@ -440,13 +467,15 @@ def agrupar_colecoes(ps):
     Vira um título tipo 'colecao' (id da coleção); cada filme entra com temporada = data de lançamento (AAAAMMDD,
     para a ordem) e episodio = id do filme no TMDB. Foto e sinopse saem do primeiro lançado (legendas.py)."""
     grupos, saida = {}, []
+    # já publicado não muda de forma (23/12: Uma Aventura Lego tem canal próprio; virar coleção faria um 2º canal com ele)
+    com_canal = {(c["tmdb_tipo"], c["tmdb_id"]) for c in supa.select("canal", "canal_id=not.is.null", colunas="tmdb_tipo,tmdb_id")}
     for p in ps:
-        if p["tipo"] == "movie" and p.get("colecao"):
+        if p["tipo"] == "movie" and p.get("colecao") and ("movie", p["tid"]) not in com_canal:
             grupos.setdefault(p["colecao"]["id"], []).append(p)
         else:
             saida.append(p)
     for cid, filmes in grupos.items():
-        if len(filmes) == 1:                  # só um filme da coleção: canal normal com o nome do filme
+        if len(filmes) == 1 and ("colecao", cid) not in com_canal:                  # só um filme da coleção: canal normal com o nome do filme
             saida.append(filmes[0])
             continue
         filmes.sort(key=lambda f: (f["data"] or "9999-12-31", f["tid"]))
