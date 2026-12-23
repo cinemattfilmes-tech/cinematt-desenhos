@@ -493,6 +493,34 @@ class Publicador:
             except Exception as x:
                 await self.aviso(f"⚠️ substituir {item}: não troquei ({type(x).__name__}: {x})")
 
+    async def mudar_audio_legenda(self, pedido):
+        """Só o texto "Dublado"/"Legendado" de uma mensagem já publicada (o vídeo e o registro do áudio não mudam, para o
+        robô não achar que falta episódio). Config legenda_pedido = "tv:74204:7:dublado:6=legendado" (ok do matt em 23/12)."""
+        for item in [x.strip() for x in str(pedido).split(",") if x.strip()]:
+            try:
+                qual, certo = item.split("=")
+                tipo, tid, temp, audio, ep = qual.split(":")
+                filtro = f"tmdb_tipo=eq.{tipo}&tmdb_id=eq.{int(tid)}"
+                chave = f"{filtro}&temporada=eq.{int(temp)}&audio=eq.{audio}&episodio=eq.{int(ep)}"
+                c, env = supa.select("canal", filtro)[0], supa.select("envio", chave)[0]
+                if c.get("dono", "desenhos") != "desenhos" or c.get("semanal"):
+                    raise RuntimeError("canal não é mais da CINEMATT ou é semanal")
+                ent = InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"]))
+                m = await self.cri.get_messages(ent, ids=int(env["msg_destino"]))
+                if not m or not m.document or m.document.id != int(env["doc_id"]) or m.message != env["legenda"]:
+                    raise RuntimeError("a mensagem do canal não confere com o registro")
+                linha = {"dublado": "🇧🇷 Dublado", "legendado": f"{L.bandeira(L.detalhes(tipo, int(tid)))} Legendado"}[certo]
+                nova = re.sub(r"\S+ (?:Dublado|Legendado)$", linha, m.message)
+                if nova != m.message:
+                    await self.chamar("post", lambda: self.cri.edit_message(ent, m.id, nova))
+                    n = await self.cri.get_messages(ent, ids=m.id)
+                    if n.message != nova or n.document.id != m.document.id:
+                        raise RuntimeError("a mensagem não ficou como devia")
+                    supa.update("envio", chave, {"legenda": nova})
+                await self.aviso(f"✏️ {c.get('titulo')}: legenda de {qual} agora é {certo} (https://t.me/c/{c['canal_id']}/{m.id})")
+            except Exception as x:
+                await self.aviso(f"⚠️ legenda {item}: não mudei ({type(x).__name__}: {x})")
+
     async def apagar_canal(self, pedido):
         """Apaga de vez o canal de um título que não devia ter sido feito (ex.: anime na linha dos desenhos) e tira
         o título da fila. Só a pedido (config apagar_canal = "tv:105248"; ok do matt em 15/12 para o Cyberpunk).
@@ -738,6 +766,10 @@ class Publicador:
             if sub:
                 supa.config_set("substituir_pedido", "")
                 await self.substituir(sub)
+            leg = supa.config_get("legenda_pedido")
+            if leg:
+                supa.config_set("legenda_pedido", "")
+                await self.mudar_audio_legenda(leg)
             if supa.config_get("pausado", "sim") == "sim":
                 await asyncio.sleep(30)
                 continue
