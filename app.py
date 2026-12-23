@@ -77,6 +77,12 @@ async def principal():
             await pub.rodar()
         except Exception as e:                      # erro inesperado: avisa, pausa e espera o /retomar
             estado["erro"] = f"{e.__class__.__name__}: {e}"
+            # queda de internet/Supabase é passageira: espera e continua (em 22/12 um SSLError deixou o robô pausado
+            # a noite toda). OSError cobre os erros do requests, de conexão e de tempo-limite.
+            if isinstance(e, (OSError, asyncio.TimeoutError)) or "Supabase fora do ar" in str(e):
+                print(f"Conexão caiu ({estado['erro'][:200]}); tento de novo em 2 min", flush=True)
+                await asyncio.sleep(120)
+                continue
             supa.config_set("pausado", "sim")
             await painel.avisar(f"🛑 Erro inesperado no publicador: {estado['erro']}. Pausei; /retomar quando quiser.")
             await asyncio.sleep(60)
