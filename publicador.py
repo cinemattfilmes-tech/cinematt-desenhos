@@ -297,6 +297,35 @@ class Publicador:
             await self.cri.delete_messages(PeerChannel(self.passagem), [meio.id])
         return msg.id
 
+    async def corrigir_legendas(self):
+        """Episódio já enviado com o título de outro episódio (a fonte segue outra ordem): reescreve a legenda sem o título."""
+        marcados = {x["tmdb_id"] for x in supa.select("anime", "tmdb_tipo=eq.tv&status=neq.OK", colunas="tmdb_id")}
+        por = {}
+        for e in supa.select("envio", "tmdb_tipo=eq.tv", colunas="tmdb_id,temporada,audio,episodio,msg_destino,legenda"):
+            if e["tmdb_id"] in marcados and e.get("legenda") and e.get("msg_destino"):
+                por.setdefault(e["tmdb_id"], []).append(e)
+        for tid, envs in por.items():
+            c = next(iter(supa.select("canal", f"tmdb_tipo=eq.tv&tmdb_id=eq.{tid}&canal_id=not.is.null")), None)
+            if not c or c.get("dono", "desenhos") != "desenhos" or c.get("semanal"):
+                continue
+            fonte, temps, ent, n = L.modo_fonte(tid), L.sem_titulo(tid), None, 0
+            for e in envs:
+                cab, _, resto = e["legenda"].partition("\n")
+                certo = f"T{e['temporada']} - Episódio {e['episodio']}"
+                if not (fonte or e["temporada"] in temps) or not cab.startswith(certo + ":"):
+                    continue
+                ent = ent or InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"]))
+                nova = f"{certo}\n{resto}"
+                try:
+                    await self.chamar("post", lambda: self.cri.edit_message(ent, int(e["msg_destino"]), nova))
+                except errors.MessageNotModifiedError:
+                    pass
+                supa.update("envio", f"tmdb_tipo=eq.tv&tmdb_id=eq.{tid}&temporada=eq.{e['temporada']}&audio=eq.{e['audio']}"
+                                     f"&episodio=eq.{e['episodio']}", {"legenda": nova})
+                n += 1
+            if n:
+                await self.aviso(f"✏️ {c.get('titulo')}: tirei o título de {n} episódio(s), porque a fonte usa outra ordem.")
+
     async def pasta_semanais(self, ent, canal):
         """Desenho em lançamento: só marca como semanal (dali pra frente quem cuida é o matt, igual aos animes)."""
         supa.update("canal", f"canal_id=eq.{ent.channel_id}", {"semanal": True})
@@ -445,6 +474,8 @@ class Publicador:
             return True
         tem = {(e["temporada"], e["audio"], e["episodio"]) for e in eps}
         temps = d.get("eps_por_temp") or {}
+        if L.modo_fonte(d["id"]):                    # numeração da fonte: o carregar já conferiu que está inteira
+            return bool(eps)
         return bool(temps) and any(all((t, a, n) in tem for t, total in temps.items() for n in range(1, total + 1))
                                    for a in ("dublado", "legendado"))
 
@@ -628,6 +659,7 @@ class Publicador:
                 ultima_reconc = time.time()
                 try:
                     await self.reconciliar()
+                    await self.corrigir_legendas()
                 except Exception as e:
                     await self.aviso(f"⚠️ reconciliar falhou: {type(e).__name__}: {e}")
             if supa.config_get("limpar_duplicados") == "sim":

@@ -168,8 +168,25 @@ def bandeira(d):
     return "🌐"
 
 
+def modo_fonte(tid):
+    """Série publicada com a numeração da fonte (o TMDB conta os episódios de outro jeito; ver planos_da_fonte no carregar)."""
+    import supa
+    return any(x.get("status") == "fonte" for x in supa.select("anime", f"tmdb_tipo=eq.tv&tmdb_id=eq.{tid}", colunas="status"))
+
+
+def sem_titulo(tid):
+    """Temporadas em que a ordem da fonte é outra: a legenda não leva o título do TMDB (seria o de outro episódio)."""
+    import supa
+    for x in supa.select("anime", f"tmdb_tipo=eq.tv&tmdb_id=eq.{tid}", colunas="status"):
+        if (x.get("status") or "").startswith("sem_titulo:"):
+            return {int(t) for t in x["status"].split(":")[1].split(",")}
+    return set()
+
+
 def nomes_episodios(tid, temporada):
     """Nome de cada episódio (pt-BR, senão en-US); genéricos ('Episódio 3') ficam de fora, como no botposts."""
+    if modo_fonte(tid) or int(temporada) in sem_titulo(tid):
+        return {}                                    # o T1E3 da fonte não é o T1E3 do TMDB: sem título
     pt = tmdb(f"/tv/{tid}/season/{temporada}", language="pt-BR").get("episodes", [])
     en = {int(x.get("episode_number") or 0): x for x in tmdb(f"/tv/{tid}/season/{temporada}", language="en-US").get("episodes", [])}
 

@@ -36,7 +36,7 @@ RE_EP_LISTA = re.compile(r"^\s*\d{1,3}\s*[-–.]\s")   # "01 - Noite de Natal": 
 # (Planeta dos Abutres perdeu o dublado inteiro por isso, revisão 23/12)
 RE_SXE = re.compile(r"(?<!\d)S(\d{1,2})\s*E(\d{1,3})(?!\d)|(?<![A-Za-z\dx])(\d{1,2})x(\d{1,3})(?![\dx])(?<!x26[45])", re.I)
 _CON = None
-EXCLUIR = {("tv", 32605)}   # O Show dos Looney Tunes: o matt já tem o canal dele
+EXCLUIR = {("tv", 32605), ("tv", 83558), ("tv", 245842)}   # O Show dos Looney Tunes: o matt já tem o canal dele
 GENERICOS = {"o filme", "the movie", "filme", "colecao", "collection"}
 
 
@@ -459,7 +459,84 @@ def planos():
                       "data": d.get("release_date") or "",
                       "original": d.get("original_name") or d.get("original_title"),
                       "ano": (d.get("first_air_date") or d.get("release_date") or "")[:4], "eps": eps})
+    saida += planos_da_fonte(c, {p["tid"] for p in saida if p["tipo"] == "tv"})
     return agrupar_colecoes(saida)
+
+
+def temporada_inteira(tid, t, total, eps):
+    """A temporada da fonte cobre a do TMDB? Mesmo número de episódios (ou mais), ou os minutos batem (1 vídeo = 2 ou 3 do TMDB)."""
+    if len(eps) >= total:
+        return True
+    mins = [x.get("runtime") or 0 for x in tmdb_util.tmdb(f"/tv/{tid}/season/{t}").get("episodes") or []]
+    if not mins or mins.count(0) > 0.2 * len(mins):
+        return False
+    durs = sorted(e["duracao"] or 0 for e in eps)
+    if not durs or not durs[0]:
+        return False
+    meio = durs[len(durs) // 2]
+    tmdb_ep = 60 * sorted(mins)[len(mins) // 2]
+    if meio < 1.5 * tmdb_ep:                          # 1 vídeo = 1 episódio: só falta se não houver episódio duplo no lugar
+        return len(eps) + sum(round(x / meio) - 1 for x in durs if x >= 1.7 * meio) >= total
+    return 0.85 * 60 * sum(mins) <= sum(durs) <= 1.5 * 60 * sum(mins)
+
+
+def planos_da_fonte(c, tem):
+    """23/12: série completa na fonte, mas dividida de outro jeito que o TMDB. Vai com a numeração da fonte (status "fonte": o
+    publicador não põe o título do TMDB no episódio). Só um lançamento inteiro: todas as temporadas, sem buraco, áudio certo."""
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lancamento'").fetchone():
+        return []
+    saida, recusa = [], []
+    grupos = {}
+    for r in c.execute("SELECT * FROM lancamento WHERE audio IN ('dublado','legendado')"):
+        if r["tmdb_id"] not in tem and ("tv", r["tmdb_id"]) not in EXCLUIR:
+            grupos.setdefault(r["tmdb_id"], {}).setdefault((r["familia"], r["audio"]), {}).setdefault(
+                (r["temporada"], r["episodio"]), []).append(r)
+    for tid, fams in grupos.items():
+        d = identificar.detalhes("tv", tid)
+        if not e_animacao(d):
+            continue
+        temps = {t: n for t, n in alvo_temporadas(d, identificar.temporadas_tmdb(d)).items() if t >= 1 and n}
+        if not temps or d.get("next_episode_to_air"):
+            continue                                              # em lançamento: a numeração tem de ser a do TMDB
+        bons = []
+        for (fam, audio), eps in fams.items():
+            por_t = {}
+            for (t, e), rs in eps.items():
+                durs = [r["duracao"] for r in rs if r["duracao"]]
+                if durs and max(durs) > 1.3 * min(durs):          # mesmo rótulo com vídeos diferentes: não dá para confiar
+                    por_t = None
+                    break
+                por_t.setdefault(t, {})[e] = max(rs, key=lambda r: (r["streaming"] or 0, r["fonte"] == "hospicio",
+                                                                    r["altura"] or 0, r["tamanho"] or 0))
+            if not por_t or sorted(por_t) != list(range(1, len(por_t) + 1)):
+                continue
+            if any(sorted(es) != list(range(1, len(es) + 1)) for es in por_t.values()):
+                continue
+            lista = [por_t[t][e] for t in sorted(por_t) for e in sorted(por_t[t])]
+            tam = [(r["duracao"], r["tamanho"]) for r in lista if r["tamanho"]]
+            if len(set(tam)) < len(tam) or len({r["doc_id"] for r in lista}) < len(lista):
+                continue                                          # o mesmo vídeo em dois episódios
+            if len(lista) > 1.5 * sum(temps.values()):
+                continue                                          # homônimo (Castle, 173 episódios com atores)
+            if len(lista) != sum(temps.values()) and not all(
+                    temporada_inteira(tid, t, n, list(por_t.get(t, {}).values())) for t, n in temps.items()):
+                recusa.append((d.get("name"), audio, {t: len(x) for t, x in por_t.items()}, temps))
+                continue
+            bons.append((audio, len(lista), sum(r["altura"] or 0 for r in lista), lista))
+        if not bons:
+            continue
+        eps = []
+        for audio in ("dublado", "legendado"):
+            op = [b for b in bons if b[0] == audio]
+            if op and (not eps or max(op, key=lambda b: b[1:3])[1] == len(eps)):
+                eps += max(op, key=lambda b: b[1:3])[3]
+        saida.append({"tipo": "tv", "tid": tid, "nome": d.get("name"), "votos": d.get("vote_count") or 0, "colecao": None,
+                      "data": "", "original": d.get("original_name"), "ano": (d.get("first_air_date") or "")[:4], "eps": eps,
+                      "modo": "OK" if all({e["episodio"] for e in eps if e["temporada"] == t} == set(range(1, temps.get(t, 0) + 1))
+                                          for t in {e["temporada"] for e in eps} | set(temps)) else "fonte", "temps": temps})
+    print(f"Modo fonte: {len(saida)} séries: " + "; ".join(f"{p['nome']} {len(p['eps'])}" for p in sorted(saida, key=lambda p: -p["votos"])))
+    print("Modo fonte recusadas (falta episódio):", sorted(recusa, key=str)[:60])
+    return saida
 
 
 def agrupar_colecoes(ps):
@@ -494,6 +571,19 @@ def agrupar_colecoes(ps):
     return saida
 
 
+SEM_TITULO = json.loads(Path(__file__).with_name("sem_titulo.json").read_text(encoding="utf-8")) \
+    if Path(__file__).with_name("sem_titulo.json").exists() else {}
+
+
+def modo(p):
+    """"fonte" = numeração da fonte; "sem_titulo:1,2" = nessas temporadas a fonte tem outra ordem que o TMDB, então a legenda
+    vai sem o título do episódio (lista feita por revisao_2312/titulos_ep.py); "OK" = normal."""
+    if p.get("modo") == "fonte":
+        return "fonte"
+    ts = SEM_TITULO.get(str(p["tid"])) if p["tipo"] == "tv" else None
+    return "sem_titulo:" + ",".join(map(str, ts)) if ts else "OK"
+
+
 def main(gravar):
     ps = planos()
     n_eps = sum(len(p["eps"]) for p in ps)
@@ -505,7 +595,7 @@ def main(gravar):
         print("(nada gravado; use --gravar)")
         return
     supa.upsert("anime", [{"tmdb_tipo": p["tipo"], "tmdb_id": p["tid"], "nome": p["nome"], "nome_original": p["original"],
-                           "ano": p["ano"], "votos": p["votos"], "status": "OK"} for p in ps], "tmdb_tipo,tmdb_id")
+                           "ano": p["ano"], "votos": p["votos"], "status": modo(p)} for p in ps], "tmdb_tipo,tmdb_id")
     supa.upsert("episodio_plano", [{"tmdb_tipo": p["tipo"], "tmdb_id": p["tid"], "temporada": e["temporada"],
                                     "audio": e["audio"], "episodio": e["episodio"], "fonte": e["fonte"],
                                     "chat_id": e["chat_id"], "msg_id": e["msg_id"], "doc_id": e["doc_id"],
@@ -521,16 +611,13 @@ def main(gravar):
 
 
 def limpar(ps):
-    """Tira do Supabase o que saiu do plano (correções da Fase 0). Mantém o que veio da busca de dublados.
+    """Tira do Supabase o que saiu do plano (correções da Fase 0). (O que vem da busca também sai do planos(), então entra na conta.)
     Episódio já enviado que saiu do plano é apagado do canal pelo publicador (reconciliar)."""
     plano = {(p["tipo"], p["tid"], e["temporada"], e["audio"], e["episodio"]) for p in ps for e in p["eps"]}
     titulos = {(p["tipo"], p["tid"]) for p in ps}
     sobra, tirar = set(), []
     for r in supa.select("episodio_plano", colunas="tmdb_tipo,tmdb_id,temporada,audio,episodio,fonte"):
         k = (r["tmdb_tipo"], r["tmdb_id"])
-        if (r["fonte"] or "").startswith("busca"):
-            sobra.add(k)
-            continue
         if (*k, r["temporada"], r["audio"], r["episodio"]) in plano:
             sobra.add(k)
         else:
