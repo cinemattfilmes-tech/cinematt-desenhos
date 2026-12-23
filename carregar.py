@@ -36,7 +36,8 @@ RE_EP_LISTA = re.compile(r"^\s*\d{1,3}\s*[-–.]\s")   # "01 - Noite de Natal": 
 # (Planeta dos Abutres perdeu o dublado inteiro por isso, revisão 23/12)
 RE_SXE = re.compile(r"(?<!\d)S(\d{1,2})\s*E(\d{1,3})(?!\d)|(?<![A-Za-z\dx])(\d{1,2})x(\d{1,3})(?![\dx])(?<!x26[45])", re.I)
 _CON = None
-EXCLUIR = {("tv", 3026),  # Riquinho: a fonte só tem parte (faltam 01-A, 02-B, 03-A...)
+EXCLUIR = {("tv", 96523),  # Careta e Mutreta: escrito dublado, toca inglês
+           ("tv", 3026),  # Riquinho: a fonte só tem parte (faltam 01-A, 02-B, 03-A...)
            ("tv", 32605), ("tv", 83558), ("tv", 245842),
            ("tv", 31216), ("tv", 156608)}   # Um Drink no Inferno e Eureka (com atores)
 #   # O Show dos Looney Tunes: o matt já tem o canal dele
