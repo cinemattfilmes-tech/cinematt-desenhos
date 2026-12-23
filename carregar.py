@@ -36,7 +36,10 @@ RE_EP_LISTA = re.compile(r"^\s*\d{1,3}\s*[-–.]\s")   # "01 - Noite de Natal": 
 # (Planeta dos Abutres perdeu o dublado inteiro por isso, revisão 23/12)
 RE_SXE = re.compile(r"(?<!\d)S(\d{1,2})\s*E(\d{1,3})(?!\d)|(?<![A-Za-z\dx])(\d{1,2})x(\d{1,3})(?![\dx])(?<!x26[45])", re.I)
 _CON = None
-EXCLUIR = {("tv", 32605), ("tv", 83558), ("tv", 245842)}   # O Show dos Looney Tunes: o matt já tem o canal dele
+EXCLUIR = {("tv", 3026),  # Riquinho: a fonte só tem parte (faltam 01-A, 02-B, 03-A...)
+           ("tv", 32605), ("tv", 83558), ("tv", 245842),
+           ("tv", 31216), ("tv", 156608)}   # Um Drink no Inferno e Eureka (com atores)
+#   # O Show dos Looney Tunes: o matt já tem o canal dele
 GENERICOS = {"o filme", "the movie", "filme", "colecao", "collection"}
 
 
@@ -463,6 +466,11 @@ def planos():
     return agrupar_colecoes(saida)
 
 
+def contagem(durs, meio):
+    """Episódios contando o duplo como dois (dos dois lados: o especial de 28 min de Bluey é comprido no TMDB também)."""
+    return sum(round(x / meio) if x >= 1.7 * meio else 1 for x in durs)
+
+
 def temporada_inteira(tid, t, total, eps):
     """A temporada da fonte cobre a do TMDB? Mesmo número de episódios (ou mais), ou os minutos batem (1 vídeo = 2 ou 3 do TMDB)."""
     if len(eps) >= total:
@@ -476,8 +484,23 @@ def temporada_inteira(tid, t, total, eps):
     meio = durs[len(durs) // 2]
     tmdb_ep = 60 * sorted(mins)[len(mins) // 2]
     if meio < 1.5 * tmdb_ep:                          # 1 vídeo = 1 episódio: só falta se não houver episódio duplo no lugar
-        return len(eps) + sum(round(x / meio) - 1 for x in durs if x >= 1.7 * meio) >= total
+        return contagem(durs, meio) >= contagem([60 * m for m in mins], tmdb_ep)
     return 0.85 * 60 * sum(mins) <= sum(durs) <= 1.5 * 60 * sum(mins)
+
+
+def serie_inteira(tid, temps, lista):
+    """A soma da série toda bate, mesmo com as temporadas cortadas em outro lugar (Meninas Superpoderosas: 78 vídeos de 22 min)."""
+    mins = [x.get("runtime") or 0 for t in temps for x in tmdb_util.tmdb(f"/tv/{tid}/season/{t}").get("episodes") or []]
+    durs = sorted(e["duracao"] or 0 for e in lista)
+    if not durs[0]:
+        return False
+    if not mins or mins.count(0) > 0.2 * len(mins):          # TMDB sem duração: 53 vídeos de 22 min = 163 desenhos (3 por vídeo)
+        r = len(mins) / len(lista)
+        return round(r) in (2, 3) and round(r) * 0.97 <= r <= round(r) * 1.03 and durs[len(durs) // 2] >= 18 * 60
+    meio, tmdb_ep = durs[len(durs) // 2], 60 * sorted(mins)[len(mins) // 2]
+    if meio < 1.5 * tmdb_ep:
+        return contagem(durs, meio) >= contagem([60 * m for m in mins], tmdb_ep)
+    return 0.93 * 60 * sum(mins) <= sum(durs) <= 1.25 * 60 * sum(mins)
 
 
 def planos_da_fonte(c, tem):
@@ -516,10 +539,16 @@ def planos_da_fonte(c, tem):
             tam = [(r["duracao"], r["tamanho"]) for r in lista if r["tamanho"]]
             if len(set(tam)) < len(tam) or len({r["doc_id"] for r in lista}) < len(lista):
                 continue                                          # o mesmo vídeo em dois episódios
-            if len(lista) > 1.5 * sum(temps.values()):
+            total = sum(temps.values())
+            if len(por_t) == 1 and len(temps) > 1 and len(lista) == total:
+                # numerada direto e com o mesmo total (She-Ra: 1..93 = 65+28): vai com as temporadas do TMDB
+                lugar = [(t, n) for t in sorted(temps) for n in range(1, temps[t] + 1)]
+                lista = [{**dict(r), "temporada": t, "episodio": n} for r, (t, n) in zip(lista, lugar)]
+                por_t = {t: {r["episodio"]: r for r in lista if r["temporada"] == t} for t in temps}
+            if len(lista) > (1.31 if fam.startswith("#corrida") else 1.5) * total:
                 continue                                          # homônimo (Castle, 173 episódios com atores)
             if len(lista) != sum(temps.values()) and not all(
-                    temporada_inteira(tid, t, n, list(por_t.get(t, {}).values())) for t, n in temps.items()):
+                    temporada_inteira(tid, t, n, list(por_t.get(t, {}).values())) for t, n in temps.items()) and not serie_inteira(tid, temps, lista):
                 recusa.append((d.get("name"), audio, {t: len(x) for t, x in por_t.items()}, temps))
                 continue
             bons.append((audio, len(lista), sum(r["altura"] or 0 for r in lista), lista))

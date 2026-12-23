@@ -300,7 +300,7 @@ class Publicador:
     async def corrigir_legendas(self):
         """Episódio já enviado com o título de outro episódio (a fonte segue outra ordem): reescreve a legenda sem o título."""
         marcados = {x["tmdb_id"] for x in supa.select("anime", "tmdb_tipo=eq.tv&status=neq.OK", colunas="tmdb_id")}
-        por = {}
+        por, feitas = {}, 0                       # no máximo 40 por hora (uma edição a cada ~24 s): não segura a fila
         for e in supa.select("envio", "tmdb_tipo=eq.tv", colunas="tmdb_id,temporada,audio,episodio,msg_destino,legenda"):
             if e["tmdb_id"] in marcados and e.get("legenda") and e.get("msg_destino"):
                 por.setdefault(e["tmdb_id"], []).append(e)
@@ -314,6 +314,9 @@ class Publicador:
                 certo = f"T{e['temporada']} - Episódio {e['episodio']}"
                 if not (fonte or e["temporada"] in temps) or not cab.startswith(certo + ":"):
                     continue
+                if feitas >= 40:
+                    break
+                feitas += 1
                 ent = ent or InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"]))
                 nova = f"{certo}\n{resto}"
                 try:
