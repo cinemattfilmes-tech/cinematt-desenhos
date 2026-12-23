@@ -13,9 +13,9 @@ import time
 from pathlib import Path
 
 import requests
-from telethon import errors
+from telethon import errors, utils
 from telethon.tl.functions.channels import CreateChannelRequest, DeleteChannelRequest, EditAdminRequest, EditPhotoRequest, GetFullChannelRequest
-from telethon.tl.functions.messages import (ExportChatInviteRequest, GetDialogFiltersRequest, SendMediaRequest,
+from telethon.tl.functions.messages import (EditMessageRequest, ExportChatInviteRequest, GetDialogFiltersRequest, SendMediaRequest,
                                             UpdateDialogFilterRequest, UploadMediaRequest)
 from telethon.tl.types import (ChatAdminRights, DialogFilter, InputChatUploadedPhoto, InputDocument, InputMediaDocument,
                                InputMediaUploadedPhoto, InputPeerChannel, InputPeerSelf, InputPhoto, MessageMediaPhoto, PeerChannel)
@@ -449,6 +449,50 @@ class Publicador:
                                          "atualizado_em": agora()})
             await self.aviso(f"🔁 {c.get('titulo')}: apaguei {len(ids)} mensagem(ns) para reenviar tudo em ordem.")
 
+    async def substituir(self, pedido):
+        """Troca o VÍDEO de uma mensagem já publicada pelo arquivo que está no plano, sem apagar nem reenviar (mesma
+        mensagem, legenda e capa). Só a pedido (config substituir_pedido = "tv:604:3:dublado:13"; ok do matt em 23/12)."""
+        for item in [x.strip() for x in str(pedido).split(",") if x.strip()]:
+            try:
+                tipo, tid, temp, audio, ep = item.split(":")
+                filtro = f"tmdb_tipo=eq.{tipo}&tmdb_id=eq.{int(tid)}"
+                chave = f"{filtro}&temporada=eq.{int(temp)}&audio=eq.{audio}&episodio=eq.{int(ep)}"
+                c, env, e = (supa.select(t, f)[0] for t, f in (("canal", filtro), ("envio", chave), ("episodio_plano", chave)))
+                if c.get("dono", "desenhos") != "desenhos" or c.get("semanal"):
+                    raise RuntimeError("canal não é mais da CINEMATT ou é semanal")
+                ent = InputPeerChannel(int(c["canal_id"]), int(c["canal_hash"]))
+                m = await self.cri.get_messages(ent, ids=int(env["msg_destino"]))
+                novo = int(e["doc_id"])
+                if not m or not m.document or m.document.id not in (int(env["doc_id"]), novo):
+                    raise RuntimeError("a mensagem do canal não confere com o registro")
+                if m.document.id != novo:
+                    fonte = await self.pegar_fonte(self.lei, e)
+                    if not fonte or not fonte.document or fonte.document.id != novo:
+                        raise RuntimeError("arquivo da fonte mudou ou sumiu")
+                    ida = await self.chamar("enviar", lambda: self.lei(SendMediaRequest(
+                        peer=PeerChannel(self.passagem), message="", silent=True,
+                        media=InputMediaDocument(id=utils.get_input_document(fonte.document)))))
+                    pid = next(u.message.id for u in ida.updates if getattr(u, "message", None) and hasattr(u.message, "id"))
+                    try:
+                        meio = await self.cri.get_messages(PeerChannel(self.passagem), ids=pid)
+                        if not meio or not meio.document or meio.document.id != novo:
+                            raise RuntimeError("o arquivo no canal de passagem não confere")
+                        capa = getattr(m.media, "video_cover", None)
+                        await self.chamar("post", lambda: self.cri(EditMessageRequest(
+                            peer=ent, id=m.id, message=m.message, entities=m.entities,
+                            media=InputMediaDocument(id=utils.get_input_document(meio.document),
+                                                     video_cover=utils.get_input_photo(capa) if capa else None))))
+                    finally:
+                        await self.cri.delete_messages(PeerChannel(self.passagem), [pid])
+                    n = await self.cri.get_messages(ent, ids=m.id)
+                    if not n or not n.document or n.document.id != novo or n.message != m.message:
+                        raise RuntimeError("a mensagem não ficou como devia")
+                supa.update("envio", chave, {"doc_id": novo})
+                supa.evento("aviso", f"vídeo trocado: {item}")
+                await self.aviso(f"🔄 {c.get('titulo')}: troquei o vídeo de {item} (https://t.me/c/{c['canal_id']}/{m.id})")
+            except Exception as x:
+                await self.aviso(f"⚠️ substituir {item}: não troquei ({type(x).__name__}: {x})")
+
     async def apagar_canal(self, pedido):
         """Apaga de vez o canal de um título que não devia ter sido feito (ex.: anime na linha dos desenhos) e tira
         o título da fila. Só a pedido (config apagar_canal = "tv:105248"; ok do matt em 15/12 para o Cyberpunk).
@@ -690,6 +734,10 @@ class Publicador:
                     await self.apagar_canal(apg)
                 except Exception as e:
                     await self.aviso(f"⚠️ apagar canal falhou: {type(e).__name__}: {e}")
+            sub = supa.config_get("substituir_pedido")
+            if sub:
+                supa.config_set("substituir_pedido", "")
+                await self.substituir(sub)
             if supa.config_get("pausado", "sim") == "sim":
                 await asyncio.sleep(30)
                 continue
